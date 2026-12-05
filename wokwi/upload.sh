@@ -1,7 +1,9 @@
 #!/bin/bash
 # Compile dan upload ke ESP32 asli memakai pengaturan_alat.h.
 # Pemakaian: ./upload.sh                         (port dicari otomatis)
-#            ./upload.sh /dev/cu.usbserial-0001  (port ditulis sendiri)
+#            ./upload.sh /dev/cu.usbserial-0001  (port ditulis sendiri, Mac)
+#            ./upload.sh COM3                    (port ditulis sendiri, Windows)
+# Di Windows jalankan lewat Git Bash (ikut terpasang bersama Git for Windows).
 # compile.sh tetap dipakai untuk simulasi Wokwi dan tidak membaca pengaturan_alat.h.
 set -e
 cd "$(dirname "$0")"
@@ -27,8 +29,14 @@ if [ -z "$PORT" ]; then
   PORT=$(ls /dev/cu.usbserial-* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial* /dev/ttyUSB* 2>/dev/null | head -1 || true)
 fi
 if [ -z "$PORT" ]; then
+  # Windows (dan cadangan untuk sistem lain): tanya arduino-cli port USB yang terpasang
+  PORT=$(arduino-cli board list 2>/dev/null | awk '$1 ~ /^COM[0-9]+$/ && /USB/ {print $1; exit}' || true)
+fi
+if [ -z "$PORT" ]; then
   echo "ESP32 tidak terdeteksi. Colokkan dengan kabel USB data (bukan kabel cas saja),"
-  echo "lalu jalankan lagi. Bisa juga tulis nama port: ./upload.sh /dev/cu.usbserial-0001"
+  echo "lalu jalankan lagi. Bisa juga tulis nama port: ./upload.sh /dev/cu.usbserial-0001 (Mac)"
+  echo "atau ./upload.sh COM3 (Windows, lihat nomornya di Device Manager bagian Ports)."
+  echo "Di Windows, kalau port tidak muncul, pasang driver CH340 atau CP210x sesuai chip USB papan."
   exit 1
 fi
 
