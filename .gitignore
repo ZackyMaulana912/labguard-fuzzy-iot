@@ -14,3 +14,6 @@ wokwi/pengaturan_alat.h
 
 # Draf laporan, tidak ikut ke GitHub
 laporan/
+
+# Daftar belanja dan langkah rakit, tidak ikut ke GitHub
+rakit/
