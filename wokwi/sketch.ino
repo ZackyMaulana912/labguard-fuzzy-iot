@@ -1,8 +1,8 @@
 /*
   Sistem Peringatan Dini Kelembapan dan CO2 Lab Komputer
   Metode : Fuzzy Mamdani (2 input, 12 aturan) + prediksi tren
-  Board  : ESP32 DevKit
-  Sensor : DHT22 dalam, DHT22 luar (koridor), sensor CO2
+  Board  : ESP32 DevKit (modul ESP32-WROOM-32)
+  Sensor : DHT22 dalam, DHT22 luar (koridor), sensor CO2 MH-Z19B
            (di Wokwi CO2 diganti potensiometer)
   Output : LED status, buzzer, LCD 16x2 I2C, bot Telegram
 */
@@ -19,14 +19,20 @@
 #include <esp_idf_version.h>
 
 // ================= PENGATURAN =================
-const char* WIFI_SSID = "Wokwi-GUEST";   // ganti dengan WiFi asli saat pakai hardware
-const char* WIFI_PASS = "";
-const char* BOT_TOKEN = "ISI_TOKEN_BOT";  // dari @BotFather
-const char* CHAT_ID   = "ISI_CHAT_ID";    // dari @userinfobot
-const char* NAMA_RUANG = "Lab Komputer";
-
+// Untuk alat asli: salin pengaturan_alat.contoh.h menjadi pengaturan_alat.h di folder
+// yang sama, lalu isi WiFi, token bot, dan PAKAI_MHZ19. File itu tidak ikut ke GitHub.
+// Tanpa file itu (misalnya di Wokwi), dipakai pengaturan simulasi di bawah.
+#if __has_include("pengaturan_alat.h")
+#include "pengaturan_alat.h"
+#else
+#define WIFI_SSID "Wokwi-GUEST"
+#define WIFI_PASS ""
+#define BOT_TOKEN "ISI_TOKEN_BOT"   // dari @BotFather
+#define CHAT_ID   "ISI_CHAT_ID"     // dari @userinfobot
 // 0 = simulasi (potensiometer), 1 = sensor MH-Z19B asli (UART2: RX 16, TX 17)
 #define PAKAI_MHZ19 0
+#endif
+const char* NAMA_RUANG = "Lab Komputer";
 
 const int PIN_DHT_DALAM = 15;
 const int PIN_DHT_LUAR  = 19;

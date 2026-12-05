@@ -4,7 +4,13 @@ __pycache__/
 
 # Catatan untuk Claude, tidak ikut ke GitHub
 CLAUDE.md
+
+# Hasil compile wokwi/compile.sh dan wokwi/upload.sh
 wokwi/build/
+wokwi/build_alat/
+
+# Sandi WiFi dan token bot untuk alat asli, jangan pernah ikut ke GitHub
+wokwi/pengaturan_alat.h
 
 # Draf laporan, tidak ikut ke GitHub
 laporan/
