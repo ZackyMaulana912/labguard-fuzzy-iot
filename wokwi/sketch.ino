@@ -36,8 +36,12 @@ const int PIN_BUZZER    = 13;
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
 const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering tiap 10 menit
+const unsigned long PEMANASAN_CO2   = 180000;   // MH-Z19B butuh pemanasan 3 menit
+const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipakai selama 1 menit
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
+const int   GAGAL_TAMPIL_LCD = 3;    // gagal baca 3 kali berturut-turut (6 detik) baru tampil di LCD
+const int   GAGAL_LAPOR_BOT  = 30;   // gagal baca 30 kali berturut-turut (1 menit) dilaporkan ke bot
 const int   MENIT_PREDIKSI = 30;     // prediksi dilaporkan jika BAHAYA dalam 30 menit atau kurang
 const float JARAK_HISTERESIS = 3.0;  // status turun hanya jika nilai 3 poin di bawah batas
 // ==============================================
@@ -306,7 +310,7 @@ HasilKirim kirimTelegram(const String& pesan) {
   return GAGAL_TETAP;                                             // misalnya 401: token salah
 }
 
-// Pesan penting (status berubah, pengingat BAHAYA) yang
+// Pesan penting (status berubah, pengingat BAHAYA, sensor gagal) yang
 // gagal karena jaringan disimpan dan dicoba ulang: 30 detik, lalu jedanya dilipatgandakan
 // sampai paling lama 5 menit. Hanya pesan terakhir yang disimpan, karena isinya kondisi
 // terbaru ruangan.
@@ -418,6 +422,12 @@ void aturBuzzer(int st) {
   }
 }
 
+// Tulis dua baris LCD, sisa baris diisi spasi supaya teks lama terhapus
+void tulisLCD(const char* baris1, const char* baris2) {
+  lcd.setCursor(0, 0); lcd.print(baris1); for (int i = strlen(baris1); i < 16; i++) lcd.print(' ');
+  lcd.setCursor(0, 1); lcd.print(baris2); for (int i = strlen(baris2); i < 16; i++) lcd.print(' ');
+}
+
 // WiFi biasanya menyambung ulang sendiri. Jika tetap putus lebih dari
 // BATAS_WIFI_PUTUS (misalnya sandi sempat ditolak saat router restart), mulai ulang.
 unsigned long waktuWifiPutus = 0;
@@ -440,14 +450,17 @@ void tampilLCD(float rh, float ppm, int st, float rhLuar, float suhuLuar, int pr
   if (prediksi > 0) snprintf(baris2, sizeof(baris2), "Bahaya ~%2d mnt", prediksi > 99 ? 99 : prediksi);
   else if (isnan(rhLuar)) snprintf(baris2, sizeof(baris2), "Luar: gagal baca");
   else snprintf(baris2, sizeof(baris2), "Luar H:%2.0f%% %2.0fC", rhLuar, suhuLuar);
-  lcd.setCursor(0, 0); lcd.print(baris1); for (int i = strlen(baris1); i < 16; i++) lcd.print(' ');
-  lcd.setCursor(0, 1); lcd.print(baris2); for (int i = strlen(baris2); i < 16; i++) lcd.print(' ');
+  tulisLCD(baris1, baris2);
 }
 
 // ---------- Program utama ----------
 int statusTerakhir = -1;
 unsigned long waktuKirimBahaya = 0, waktuKirimPrediksi = 0, waktuBaca = 0;
 int stTerakhir = 0;
+int gagalBeruntun = 0;                 // jumlah gagal baca sensor wajib berturut-turut
+bool sensorGagalDilaporkan = false;
+float rhLuarTerakhir = NAN, suhuLuarTerakhir = NAN;
+unsigned long waktuLuarTerakhir = 0;
 unsigned long waktuPrediksiMulai = 0;  // sejak kapan prediksi BAHAYA muncul terus-menerus
 
 void setup() {
@@ -466,9 +479,7 @@ void setup() {
 
   lcd.init();
   lcd.backlight();
-  lcd.print("Menghubungkan");
-  lcd.setCursor(0, 1);
-  lcd.print("WiFi...");
+  tulisLCD("Menghubungkan", "WiFi...");
 
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long mulai = millis();
@@ -486,32 +497,71 @@ void loop() {
   jagaWiFi();
   cobaKirimUlang();
 
+#if PAKAI_MHZ19
+  // Selama pemanasan angka MH-Z19B belum bisa dipercaya, jadi status belum dinilai
+  if (millis() < PEMANASAN_CO2) {
+    unsigned long sisa = (PEMANASAN_CO2 - millis()) / 1000;
+    char baris2[17];
+    snprintf(baris2, sizeof(baris2), "sisa %lu:%02lu", sisa / 60, sisa % 60);
+    tulisLCD("Pemanasan CO2", baris2);
+    setLED(-1);
+    Serial.printf("Sensor CO2 pemanasan, sisa %lu detik\r\n", sisa);
+    return;
+  }
+#endif
+
   TempAndHumidity dalam = dhtDalam.getTempAndHumidity();
   TempAndHumidity luar = dhtLuar.getTempAndHumidity();
   float ppm = bacaCO2();
   bool gagalDalam = isnan(dalam.humidity);
   bool gagalLuar = isnan(luar.humidity);
   bool gagalCO2 = ppm < 0;
-  if (gagalLuar) {
-    // Sensor luar hanya untuk saran, jadi sistem tetap jalan tanpa perbandingan luar
-    Serial.printf("Sensor luar gagal dibaca (%s), saran tanpa perbandingan luar\r\n",
-                  dhtLuar.getStatusString());
-  }
+
   if (gagalDalam || gagalCO2) {
-    // Fuzzy butuh kelembapan dalam dan CO2, tanpa itu status tidak bisa dihitung
-    Serial.print("Gagal membaca sensor:");
+    // Fuzzy butuh kelembapan dalam dan CO2, tanpa itu status tidak bisa dihitung.
+    // Gagal sesekali wajar pada sensor asli, jadi baru ditampilkan setelah 3 kali
+    // berturut-turut dan dilaporkan ke bot setelah 1 menit.
+    gagalBeruntun++;
+    Serial.printf("Gagal membaca sensor (ke-%d berturut-turut):", gagalBeruntun);
     if (gagalDalam) Serial.printf(" DHT dalam (%s)", dhtDalam.getStatusString());
     if (gagalCO2) Serial.print(" CO2");
     Serial.println();
-    char baris2[17];
-    snprintf(baris2, sizeof(baris2), "%s%s", gagalDalam ? "DLM " : "", gagalCO2 ? "CO2" : "");
-    lcd.setCursor(0, 0); lcd.print("Sensor gagal:   ");
-    lcd.setCursor(0, 1); lcd.print(baris2); for (int i = strlen(baris2); i < 16; i++) lcd.print(' ');
+    if (gagalBeruntun >= GAGAL_TAMPIL_LCD) {
+      char baris2[17];
+      snprintf(baris2, sizeof(baris2), "%s%s", gagalDalam ? "DLM " : "", gagalCO2 ? "CO2" : "");
+      tulisLCD("Sensor gagal:", baris2);
+      setLED(-1);           // status tidak diketahui, semua LED mati
+      stTerakhir = -1;      // buzzer ikut mati
+    }
+    if (gagalBeruntun == GAGAL_LAPOR_BOT) {
+      String nama = gagalDalam && gagalCO2 ? "DHT22 dalam dan sensor CO2" : gagalDalam ? "DHT22 dalam" : "sensor CO2";
+      kirimPenting(String("[SENSOR GAGAL] ") + NAMA_RUANG + "\n" + nama +
+                   " tidak terbaca selama 1 menit, status ruangan tidak bisa dinilai.\n"
+                   "Saran: periksa kabel dan daya sensor.");
+      sensorGagalDilaporkan = true;
+    }
     return;
+  }
+  gagalBeruntun = 0;
+  if (sensorGagalDilaporkan) {
+    kirimPenting(String("[SENSOR PULIH] ") + NAMA_RUANG + "\nSensor kembali terbaca, pemantauan berjalan lagi.");
+    sensorGagalDilaporkan = false;
   }
 
   float rh = dalam.humidity, suhu = dalam.temperature;
   float rhLuar = luar.humidity, suhuLuar = luar.temperature;
+  if (!gagalLuar) {
+    rhLuarTerakhir = rhLuar; suhuLuarTerakhir = suhuLuar; waktuLuarTerakhir = millis();
+  } else if (!isnan(rhLuarTerakhir) && millis() - waktuLuarTerakhir < UMUR_DATA_LUAR) {
+    // Sensor luar gagal sesekali: pakai data terakhir yang umurnya kurang dari 1 menit
+    rhLuar = rhLuarTerakhir; suhuLuar = suhuLuarTerakhir;
+    Serial.printf("Sensor luar gagal dibaca (%s), memakai data %lu detik lalu\r\n",
+                  dhtLuar.getStatusString(), (millis() - waktuLuarTerakhir) / 1000);
+  } else {
+    // Sensor luar hanya untuk saran, jadi sistem tetap jalan tanpa perbandingan luar
+    Serial.printf("Sensor luar gagal dibaca (%s), saran tanpa perbandingan luar\r\n",
+                  dhtLuar.getStatusString());
+  }
 
   float nilai = hitungFuzzy(rh, ppm);
   int st = statusHisteresis(nilai, statusTerakhir);
