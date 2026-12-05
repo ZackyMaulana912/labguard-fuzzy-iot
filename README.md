@@ -50,10 +50,13 @@ Opsional:
 5. Klik tombol Play hijau.
 
 Cara demo:
-- Klik DHT22 kiri (dalam ruang) untuk mengatur kelembapan, misalnya naikkan ke 80% (Bahaya) atau turunkan ke 30% (udara terlalu kering, Waspada).
+Letak komponen di rangkaian: sensor CO2 (potensiometer), tombol, LED, dan buzzer di kiri ESP32; LCD di kanan atas; DHT22 dalam di bawah kanan ESP32, dan DHT22 luar sengaja dipisah lebih jauh di pojok kanan bawah karena nanti dipasang di luar ruangan. Tiap komponen diletakkan di sisi pin yang dipakainya, jadi kabelnya tidak menyeberangi papan ESP32. Kabel hitam GND, merah 3,3V, oranye 5V. LED dan DHT22 sengaja dipasang terbalik (kaki di atas) supaya kabelnya pendek.
+
+- Klik DHT22 kanan bawah yang lebih dekat ke ESP32 (dalam ruang) untuk mengatur kelembapan, misalnya naikkan ke 80% (Bahaya) atau turunkan ke 30% (udara terlalu kering, Waspada).
 - Geser potensiometer untuk mengubah CO2 (kiri 400 ppm, kanan 3000 ppm).
-- DHT22 kanan adalah sensor luar. Ubah kelembapannya untuk melihat saran di pesan bot berubah. Kalau sensor luar gagal dibaca, sistem tetap jalan: data luar terakhir dipakai sampai 1 menit, setelah itu LCD menulis "Luar: gagal baca" dan saran ditulis tanpa membandingkan udara luar.
-- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%. Setelah tren bertahan 1 menit, LCD baris bawah menampilkan "Bahaya ~X mnt".
+- DHT22 paling kanan adalah sensor luar. Ubah kelembapannya untuk melihat saran di LCD dan pesan bot berubah. Kalau sensor luar gagal dibaca, sistem tetap jalan: data luar terakhir dipakai sampai 1 menit, setelah itu LCD menambah halaman "Sensor luar tidak terbaca" dan saran ditulis tanpa membandingkan udara luar.
+- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%. Setelah tren bertahan 1 menit, LCD menambah halaman "Awas! BAHAYA dalam ~X menit".
+- Klik tombol biru sebentar untuk langsung pindah halaman LCD. Tahan 5 detik untuk restart (LCD menghitung mundur, lepas sebelum 5 detik untuk batal).
 - Isi pesan bot selalu muncul di Serial Monitor walau token belum diisi.
 
 ## Pilihan lain: jalankan Wokwi di Antigravity atau VS Code
@@ -69,6 +72,13 @@ arduino-cli lib install "DHT sensor library for ESPx" "LiquidCrystal I2C"
 ```
 
 Paket ESP32 berukuran sekitar 300 MB. Kalau unduhan terputus, jalankan ulang perintah kedua.
+
+Di Windows:
+
+1. Pasang Git for Windows (sekaligus memasang Git Bash) dan arduino-cli. arduino-cli bisa dipasang dengan `winget install ArduinoSA.CLI` di PowerShell, lalu tutup dan buka lagi jendelanya.
+2. Jalankan dua perintah `arduino-cli` di atas (tanpa `brew`).
+3. Di Antigravity atau VS Code, pilih Git Bash sebagai terminal (tanda panah di sebelah tombol + pada panel Terminal), karena `compile.sh` dan `upload.sh` adalah skrip bash yang tidak jalan di PowerShell atau CMD.
+4. Port ESP32 di Windows bernama `COM3`, `COM4`, dan seterusnya. `upload.sh` mencarinya sendiri; kalau tidak ketemu, lihat nomornya di Device Manager bagian Ports, lalu jalankan `./wokwi/upload.sh COM4`. Kalau ESP32 tidak muncul di sana, pasang driver CH340 atau CP210x sesuai chip USB di papan.
 
 Lalu di Antigravity atau VS Code:
 
@@ -119,6 +129,25 @@ Penyebab dan saran di pesan bot diambil dari aturan fuzzy yang membuat status Wa
 
 Batas-batas angka di atas adalah rancangan awal. Untuk laporan, cari rujukan resmi soal kelembapan ideal ruang perangkat elektronik dan batas CO2 dalam ruang, lalu sesuaikan kalau perlu.
 
+## Tampilan LCD
+
+LCD memakai bahasa sehari-hari dan berganti halaman tiap 3 detik:
+
+| Halaman | Contoh | Kapan muncul |
+|---|---|---|
+| Status | `Udara: WASPADA` / `Terlalu kering` | Selalu. Penyebab: terlalu lembap, terlalu kering, udara pengap (CO2 tinggi), atau gabungannya |
+| Angka | `Kelembapan:  30%` / `CO2: 600 ppm` | Selalu |
+| Saran | `Buka pintu dan` / `naikkan suhu AC` | Saat Waspada atau Bahaya. Isinya sama dengan saran di pesan bot |
+| Prediksi | `Awas! BAHAYA` / `dalam ~12 menit` | Saat tren memprediksi Bahaya |
+| Sensor luar | `Sensor luar` / `tidak terbaca` | Saat sensor luar gagal dibaca |
+
+Saat status berubah, LCD langsung kembali ke halaman status. Lampu latar LCD tetap menyala.
+
+Tombol (GPIO32 ke GND):
+- Tekan sebentar: langsung pindah ke halaman berikutnya.
+- Tahan: LCD menghitung mundur "Restart dalam 4, 3, ...". Setelah 5 detik ESP32 restart, dan pesan MENYALA di bot menyebut "restart lewat tombol". Lepas sebelum 5 detik untuk batal.
+- Saat bot sedang mengirim pesan (beberapa detik), tombol baru terbaca setelah pengiriman selesai.
+
 ## Pesan yang dikirim bot
 
 - Sistem menyala, beserta penyebabnya (listrik baru dinyalakan, watchdog, tegangan turun, dan lain-lain).
@@ -135,16 +164,19 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 
 | Komponen | Jumlah | Catatan |
 |---|---|---|
-| ESP32 DevKit dengan modul ESP32-WROOM-32 (30 atau 38 pin) | 1 | Hindari modul WROVER, karena GPIO16 dan GPIO17 di modul itu dipakai memori tambahan (PSRAM) sehingga MH-Z19B tidak bisa disambung ke sana |
+| ESP32 DevKit dengan modul ESP32-WROOM-32 (30 atau 38 pin), disarankan port USB Type-C | 1 | Hindari modul WROVER, karena GPIO16 dan GPIO17 di modul itu dipakai memori tambahan (PSRAM) sehingga MH-Z19B tidak bisa disambung ke sana. Wokwi hanya punya versi Micro-USB, tetapi jenis port tidak memengaruhi rangkaian maupun program. Di papan 30 pin urutan pin berbeda dengan gambar Wokwi, jadi sambungkan menurut tulisan nomor GPIO, dan pin 5V biasanya bertulisan VIN |
 | DHT22 | 2 | Dalam ruang dan koridor. Modul DHT22 dengan papan kecil biasanya sudah punya resistor pull-up. Sensor tanpa papan butuh resistor pull-up sekitar 4,7 kilo-ohm dari pin data ke 3,3V |
 | Sensor CO2 MH-Z19B | 1 | VIN ke 5V, GND ke GND, TX sensor ke GPIO16, RX sensor ke GPIO17. Jalur data sensor bekerja di 3,3V, jadi aman langsung ke ESP32 |
 | LCD 16x2 + modul I2C | 1 | Alamat I2C (0x27 atau 0x3F) dicari otomatis. Modul I2C yang diberi 5V biasanya menarik jalur SDA/SCL ke 5V, padahal pin ESP32 bekerja di 3,3V. Pakai pengubah level (level shifter) atau pastikan pull-up modul ke 3,3V |
 | LED hijau, kuning, merah + resistor 220 ohm | 3 | |
+| Tombol tekan (push button) | 1 | Satu kaki ke GPIO32, kaki seberangnya ke GND. Tidak perlu resistor, kode memakai pull-up bawaan ESP32 |
 | Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz |
 | Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi dan MH-Z19B saat mengukur butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
-| Breadboard atau PCB, kabel jumper | | |
+| Breadboard dan kabel jumper | | Untuk uji coba saja. Sambungan breadboard lama-lama kendor, membuat sensor sering gagal baca atau ESP32 restart |
+| PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke header female supaya mudah diganti, jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar dan MH-Z19B lewat terminal sekrup. Tanpa solder: pakai papan terminal (terminal shield) untuk ESP32. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
+| Kotak (box project) berlubang ventilasi | 1 | DHT22 dalam dan MH-Z19B diletakkan di dekat lubang atau di luar kotak supaya yang diukur udara ruangan |
 
-Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, MH-Z19B GPIO16 (RX ESP32) dan GPIO17 (TX ESP32), LED hijau 25, kuning 26, merah 27, buzzer 13, LCD SDA 21 dan SCL 22. Semua GND disatukan. Potensiometer di GPIO34 hanya untuk Wokwi.
+Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, MH-Z19B GPIO16 (RX ESP32) dan GPIO17 (TX ESP32), LED hijau 25, kuning 26, merah 27, buzzer 13, tombol 32, LCD SDA 21 dan SCL 22. Semua GND disatukan. Potensiometer di GPIO34 hanya untuk Wokwi.
 
 Kabel DHT22 luar: kabel panjang membuat sinyal melemah. Pakai kabel sependek mungkin. Kalau perlu kabel panjang, DHT22 boleh diberi daya 5V asalkan resistor pull-up pin data tetap ke 3,3V (bukan ke 5V), supaya pin ESP32 tidak kemasukan 5V. Uji dulu dengan panjang kabel yang akan dipasang: Serial Monitor tidak boleh sering menulis "Sensor luar gagal dibaca".
 
@@ -162,9 +194,10 @@ Yang seharusnya terlihat setelah alat menyala:
 1. Serial Monitor menulis alamat LCD yang ditemukan, lalu "WiFi terhubung".
 2. Bot mengirim pesan MENYALA.
 3. LCD menampilkan "Pemanasan CO2" dengan hitungan mundur 3 menit. Selama itu semua LED mati.
-4. Setelah 3 menit, LCD menampilkan kelembapan, CO2, dan status, dan salah satu LED menyala.
+4. Setelah 3 menit, LCD bergantian menampilkan status, angka, dan saran, dan salah satu LED menyala.
 
 Pengaman di alat asli:
+- Tombol restart: tahan tombol 5 detik kalau alat perlu dinyalakan ulang tanpa mencabut adaptor.
 - Watchdog: kalau program macet lebih dari 1 menit, ESP32 restart sendiri dan bot mengirim pesan MENYALA dengan penyebab "watchdog".
 - WiFi yang putus lebih dari 30 detik disambung ulang.
 - Batas waktu kirim pesan dipasang (sambungan 5 detik, jabat tangan TLS 10 detik, jawaban 5 detik). Batas bawaan jabat tangan TLS di ESP32 adalah 120 detik, sehingga program bisa berhenti 2 menit saat internet putus-putus.
