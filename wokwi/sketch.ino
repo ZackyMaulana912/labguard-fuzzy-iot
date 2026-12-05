@@ -564,8 +564,12 @@ void loop() {
   cobaKirimUlang();
 
 #if PAKAI_MHZ19
-  // Selama pemanasan angka MH-Z19B belum bisa dipercaya, jadi status belum dinilai
-  if (millis() < PEMANASAN_CO2) {
+  // Selama pemanasan angka MH-Z19B belum bisa dipercaya, jadi status belum dinilai.
+  // Ditandai selesai sekali saja, karena millis() kembali ke 0 setelah 49,7 hari
+  // dan pemanasan tidak boleh terulang saat alat masih menyala.
+  static bool pemanasanSelesai = false;
+  if (!pemanasanSelesai && millis() >= PEMANASAN_CO2) pemanasanSelesai = true;
+  if (!pemanasanSelesai) {
     unsigned long sisa = (PEMANASAN_CO2 - millis()) / 1000;
     char baris2[17];
     snprintf(baris2, sizeof(baris2), "sisa %lu:%02lu", sisa / 60, sisa % 60);
