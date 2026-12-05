@@ -1,8 +1,8 @@
 # labguard-fuzzy-iot
 
-Sistem Peringatan Dini Kelembapan dan CO2 Lab Komputer
+Sistem Peringatan Dini Kelembapan dan Suhu Lab Komputer
 
-Sistem membaca kelembapan dan CO2 di lab komputer, menilai kondisi ruangan dengan fuzzy logic (Aman, Waspada, Bahaya), memprediksi kapan ruangan masuk zona bahaya, lalu mengirim peringatan lewat bot Telegram. Sensor di luar ruangan dipakai untuk membandingkan kelembapan, supaya saran yang dikirim tepat (buka pintu atau justru tahan pintu tertutup).
+Sistem membaca kelembapan dan suhu di lab komputer, menilai kondisi ruangan dengan fuzzy logic (Aman, Waspada, Bahaya), memprediksi kapan ruangan masuk zona bahaya, lalu mengirim peringatan lewat bot Telegram. Sensor di luar ruangan dipakai untuk membandingkan kelembapan, supaya saran yang dikirim tepat (buka pintu atau justru tahan pintu tertutup).
 
 ![Diagram blok sistem](drawio/diagram_blok.png)
 
@@ -14,7 +14,7 @@ Sistem membaca kelembapan dan CO2 di lab komputer, menilai kondisi ruangan denga
 | `wokwi/diagram.json` | Wokwi | Rangkaian komponen |
 | `wokwi/libraries.txt` | Wokwi | Daftar library |
 | `wokwi/compile.sh`, `wokwi/wokwi.toml` | Antigravity / VS Code | Compile dan jalankan simulasi Wokwi dari aplikasi di komputer |
-| `wokwi/pengaturan_alat.contoh.h` | Editor teks | Contoh pengaturan untuk alat asli (WiFi, token bot, sensor CO2) |
+| `wokwi/pengaturan_alat.contoh.h` | Editor teks | Contoh pengaturan untuk alat asli (WiFi dan token bot) |
 | `wokwi/upload.sh` | Terminal | Compile dan upload ke ESP32 asli |
 | `drawio/rancangan_sistem.drawio` | draw.io | Diagram blok dan flowchart (2 halaman) |
 | `drawio/diagram_blok.png` | | Gambar diagram blok (ekspor dari file draw.io) |
@@ -50,12 +50,11 @@ Opsional:
 5. Klik tombol Play hijau.
 
 Cara demo:
-Letak komponen di rangkaian: sensor CO2 (potensiometer), tombol, LED, dan buzzer di kiri ESP32; LCD di kanan atas; DHT22 dalam di bawah kanan ESP32, dan DHT22 luar sengaja dipisah lebih jauh di pojok kanan bawah karena nanti dipasang di luar ruangan. Tiap komponen diletakkan di sisi pin yang dipakainya, jadi kabelnya tidak menyeberangi papan ESP32. Kabel hitam GND, merah 3,3V, oranye 5V. LED dan DHT22 sengaja dipasang terbalik (kaki di atas) supaya kabelnya pendek.
+Letak komponen di rangkaian: tombol, LED, dan buzzer di kiri ESP32; LCD di kanan atas; DHT22 dalam di bawah kanan ESP32, dan DHT22 luar sengaja dipisah lebih jauh di pojok kanan bawah karena nanti dipasang di luar ruangan. Tiap komponen diletakkan di sisi pin yang dipakainya, jadi kabelnya tidak menyeberangi papan ESP32. Kabel hitam GND, merah 3,3V, oranye 5V. LED dan DHT22 sengaja dipasang terbalik (kaki di atas) supaya kabelnya pendek.
 
-- Klik DHT22 kanan bawah yang lebih dekat ke ESP32 (dalam ruang) untuk mengatur kelembapan, misalnya naikkan ke 80% (Bahaya) atau turunkan ke 30% (udara terlalu kering, Waspada).
-- Geser potensiometer untuk mengubah CO2 (kiri 400 ppm, kanan 3000 ppm).
+- Klik DHT22 kanan bawah yang lebih dekat ke ESP32 (dalam ruang) untuk mengatur kelembapan dan suhu. Contoh: kelembapan 80% (Bahaya), kelembapan 30% (udara terlalu kering, Waspada), suhu 31 C (terlalu panas, Waspada), atau kelembapan 70% dengan suhu 31 C (panas dan lembap, Bahaya).
 - DHT22 paling kanan adalah sensor luar. Ubah kelembapannya untuk melihat saran di LCD dan pesan bot berubah. Kalau sensor luar gagal dibaca, sistem tetap jalan: data luar terakhir dipakai sampai 1 menit, setelah itu LCD menambah halaman "Sensor luar tidak terbaca" dan saran ditulis tanpa membandingkan udara luar.
-- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%. Setelah tren bertahan 1 menit, LCD menambah halaman "Awas! BAHAYA dalam ~X menit".
+- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%, atau naikkan suhu pelan-pelan dari 25 C ke 30 C dengan kelembapan 62%. Setelah tren bertahan 1 menit, LCD menambah halaman "Awas! BAHAYA dalam ~X menit".
 - Klik tombol biru sebentar untuk langsung pindah halaman LCD. Tahan 5 detik untuk restart (LCD menghitung mundur, lepas sebelum 5 detik untuk batal).
 - Isi pesan bot selalu muncul di Serial Monitor walau token belum diisi.
 
@@ -106,28 +105,28 @@ Buka `drawio/rancangan_sistem.drawio` di draw.io. Ada 2 halaman di bagian bawah:
 ## Logika fuzzy
 
 Input kelembapan (%): kering (0, 0, 35, 45), normal (35, 45, 50, 60), tinggi (50, 65, 80), sangat tinggi (70, 80, 100, 100).
-Input CO2 (ppm): baik (400, 400, 700, 900), sedang (700, 1000, 1300), buruk (1000, 1400, 3000, 3000).
+Input suhu (C): dingin (10, 10, 20, 23), nyaman (20, 23, 26, 29), panas (26, 29, 40, 40).
 Output status (0 sampai 100): aman (0, 0, 25, 45), waspada (30, 50, 70), bahaya (55, 75, 100, 100).
 Status akhir: di bawah 35 Aman, 35 sampai 64 Waspada, 65 ke atas Bahaya.
 
-| Kelembapan \ CO2 | Baik | Sedang | Buruk |
+| Kelembapan \ Suhu | Dingin | Nyaman | Panas |
 |---|---|---|---|
 | Kering | Waspada | Waspada | Bahaya |
-| Normal | Aman | Aman | Waspada |
+| Normal | Waspada | Aman | Waspada |
 | Tinggi | Waspada | Waspada | Bahaya |
 | Sangat tinggi | Bahaya | Bahaya | Bahaya |
 
 Metode: Mamdani, AND memakai min, agregasi memakai max, defuzzifikasi centroid (dihitung tiap 0,5 dengan aturan trapesium, selisihnya dengan scikit-fuzzy paling besar 0,01).
 
-Dengan CO2 600 ppm, status Aman ada di kelembapan 39,1 sampai 56,6%, dan Bahaya mulai dari 73,4%. Kelompok kering membuat kelembapan di bawah sekitar 39% dinilai Waspada, sesuai batas bawah 40% yang dipakai di laporan.
+Batas nyaman mengikuti Permenkes 48/2016 tentang Standar K3 Perkantoran: suhu 23 sampai 26 C dan kelembapan 40 sampai 60%. Dengan suhu 25 C, status Aman ada di kelembapan 39,1 sampai 56,6%, dan Bahaya mulai dari 73,4%. Dengan kelembapan 50%, status Aman ada di suhu 21,2 sampai 27,8 C. Ruangan panas (di atas sekitar 28 C) menjadi Bahaya kalau udaranya juga terlalu lembap atau terlalu kering.
 
-Nilai sensor di luar rentang (kelembapan di bawah 0 atau di atas 100, CO2 di bawah 400 atau di atas 3000 ppm) dibatasi dulu ke rentang di atas. Sensor MH-Z19B bisa membaca sampai 5000 ppm, dan tanpa pembatasan ini penyebab status tidak terbaca.
+Nilai sensor di luar rentang (kelembapan di bawah 0 atau di atas 100, suhu di bawah 10 atau di atas 40 C) dibatasi dulu ke rentang di atas. DHT22 bisa membaca -40 sampai 80 C, dan tanpa pembatasan ini penyebab status tidak terbaca.
 
 Histeresis: status naik langsung, tetapi baru turun kalau nilai sudah 3 poin di bawah batas (di bawah 32 untuk kembali Aman, di bawah 62 untuk turun dari Bahaya). Tanpa ini, nilai sensor yang bergoyang sedikit di sekitar batas membuat status bolak-balik dan bot mengirim pesan terus. Pada uji derau acak selama 1 jam, jumlah pesan turun dari 861 menjadi 1.
 
-Penyebab dan saran di pesan bot diambil dari aturan fuzzy yang membuat status Waspada atau Bahaya (udara kering, kelembapan tinggi, dan/atau CO2 buruk), jadi selalu sejalan dengan status.
+Penyebab dan saran di pesan bot diambil dari aturan fuzzy yang membuat status Waspada atau Bahaya (udara kering atau lembap, dan/atau suhu dingin atau panas), jadi selalu sejalan dengan status.
 
-Batas-batas angka di atas adalah rancangan awal. Untuk laporan, cari rujukan resmi soal kelembapan ideal ruang perangkat elektronik dan batas CO2 dalam ruang, lalu sesuaikan kalau perlu.
+Saran untuk masalah suhu selalu lewat AC dengan pintu tertutup. Perbandingan dengan udara luar hanya dipakai kalau masalahnya kelembapan saja.
 
 ## Tampilan LCD
 
@@ -135,8 +134,8 @@ LCD memakai bahasa sehari-hari dan berganti halaman tiap 3 detik:
 
 | Halaman | Contoh | Kapan muncul |
 |---|---|---|
-| Status | `Udara: WASPADA` / `Terlalu kering` | Selalu. Penyebab: terlalu lembap, terlalu kering, udara pengap (CO2 tinggi), atau gabungannya |
-| Angka | `Kelembapan:  30%` / `CO2: 600 ppm` | Selalu |
+| Status | `Udara: WASPADA` / `Terlalu kering` | Selalu. Penyebab: terlalu lembap, terlalu kering, terlalu panas, terlalu dingin, atau gabungannya (misalnya `Panas & lembap`) |
+| Angka | `Kelembapan:  30%` / `Suhu:   25.0 C` | Selalu |
 | Saran | `Buka pintu dan` / `naikkan suhu AC` | Saat Waspada atau Bahaya. Isinya sama dengan saran di pesan bot |
 | Prediksi | `Awas! BAHAYA` / `dalam ~12 menit` | Saat tren memprediksi Bahaya |
 | Sensor luar | `Sensor luar` / `tidak terbaca` | Saat sensor luar gagal dibaca |
@@ -153,8 +152,8 @@ Tombol (GPIO32 ke GND):
 - Sistem menyala, beserta penyebabnya (listrik baru dinyalakan, watchdog, tegangan turun, dan lain-lain).
 - Status berubah (Waspada, Bahaya, atau Pulih ke Aman).
 - Pengingat tiap 10 menit selama masih Bahaya.
-- Peringatan dini kalau tren memprediksi Bahaya dalam 30 menit ke depan (paling sering tiap 10 menit). Laju perubahan kelembapan dan CO2 dihitung dengan regresi linear dari data 1 menit terakhir, lalu fuzzy dihitung untuk menit ke-1 sampai ke-30 dengan nilai perkiraan itu. Menit pertama yang hasilnya Bahaya dilaporkan. Prediksi baru dipakai setelah bertahan 1 menit, karena di awal tren data 1 menit terakhir masih bercampur data sebelum tren dan perkiraannya terlalu lama.
-- Sensor gagal: kelembapan dalam atau CO2 tidak terbaca selama 1 menit, lalu pesan pulih saat sensor terbaca lagi.
+- Peringatan dini kalau tren memprediksi Bahaya dalam 30 menit ke depan (paling sering tiap 10 menit). Laju perubahan kelembapan dan suhu dihitung dengan regresi linear dari data 1 menit terakhir, lalu fuzzy dihitung untuk menit ke-1 sampai ke-30 dengan nilai perkiraan itu. Menit pertama yang hasilnya Bahaya dilaporkan. Prediksi baru dipakai setelah bertahan 1 menit, karena di awal tren data 1 menit terakhir masih bercampur data sebelum tren dan perkiraannya terlalu lama.
+- Sensor gagal: DHT22 dalam tidak terbaca selama 1 menit, lalu pesan pulih saat sensor terbaca lagi.
 
 Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik, lalu jedanya dilipatgandakan sampai paling lama 5 menit. Pesan yang akhirnya terkirim diberi catatan berapa menit tertunda.
 
@@ -164,37 +163,35 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 
 | Komponen | Jumlah | Catatan |
 |---|---|---|
-| ESP32 DevKit dengan modul ESP32-WROOM-32 (30 atau 38 pin), disarankan port USB Type-C | 1 | Hindari modul WROVER, karena GPIO16 dan GPIO17 di modul itu dipakai memori tambahan (PSRAM) sehingga MH-Z19B tidak bisa disambung ke sana. Wokwi hanya punya versi Micro-USB, tetapi jenis port tidak memengaruhi rangkaian maupun program. Di papan 30 pin urutan pin berbeda dengan gambar Wokwi, jadi sambungkan menurut tulisan nomor GPIO, dan pin 5V biasanya bertulisan VIN |
-| DHT22 | 2 | Dalam ruang dan koridor. Modul DHT22 dengan papan kecil biasanya sudah punya resistor pull-up. Sensor tanpa papan butuh resistor pull-up sekitar 4,7 kilo-ohm dari pin data ke 3,3V |
-| Sensor CO2 MH-Z19B | 1 | VIN ke 5V, GND ke GND, TX sensor ke GPIO16, RX sensor ke GPIO17. Jalur data sensor bekerja di 3,3V, jadi aman langsung ke ESP32 |
+| ESP32 DevKit dengan modul ESP32-WROOM-32 (30 atau 38 pin), disarankan port USB Type-C | 1 | Wokwi hanya punya versi Micro-USB, tetapi jenis port tidak memengaruhi rangkaian maupun program. Di papan 30 pin urutan pin berbeda dengan gambar Wokwi, jadi sambungkan menurut tulisan nomor GPIO, dan pin 5V biasanya bertulisan VIN |
+| DHT22 | 2 | Dalam ruang (kelembapan dan suhu untuk fuzzy) dan koridor (untuk saran). Modul DHT22 dengan papan kecil biasanya sudah punya resistor pull-up. Sensor tanpa papan butuh resistor pull-up sekitar 4,7 kilo-ohm dari pin data ke 3,3V |
 | LCD 16x2 + modul I2C | 1 | Alamat I2C (0x27 atau 0x3F) dicari otomatis. Modul I2C yang diberi 5V biasanya menarik jalur SDA/SCL ke 5V, padahal pin ESP32 bekerja di 3,3V. Pakai pengubah level (level shifter) atau pastikan pull-up modul ke 3,3V |
 | LED hijau, kuning, merah + resistor 220 ohm | 3 | |
 | Tombol tekan (push button) | 1 | Satu kaki ke GPIO32, kaki seberangnya ke GND. Tidak perlu resistor, kode memakai pull-up bawaan ESP32 |
 | Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz |
-| Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi dan MH-Z19B saat mengukur butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
+| Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
 | Breadboard dan kabel jumper | | Untuk uji coba saja. Sambungan breadboard lama-lama kendor, membuat sensor sering gagal baca atau ESP32 restart |
-| PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke header female supaya mudah diganti, jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar dan MH-Z19B lewat terminal sekrup. Tanpa solder: pakai papan terminal (terminal shield) untuk ESP32. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
-| Kotak (box project) berlubang ventilasi | 1 | DHT22 dalam dan MH-Z19B diletakkan di dekat lubang atau di luar kotak supaya yang diukur udara ruangan |
+| PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke header female supaya mudah diganti, jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar lewat terminal sekrup. Tanpa solder: pakai papan terminal (terminal shield) untuk ESP32. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
+| Kotak (box project) berlubang ventilasi | 1 | DHT22 dalam dipasang di luar dinding kotak, jauh dari ESP32 dan LCD yang hangat, supaya yang diukur udara ruangan |
 
-Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, MH-Z19B GPIO16 (RX ESP32) dan GPIO17 (TX ESP32), LED hijau 25, kuning 26, merah 27, buzzer 13, tombol 32, LCD SDA 21 dan SCL 22. Semua GND disatukan. Potensiometer di GPIO34 hanya untuk Wokwi.
+Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, LED hijau 25, kuning 26, merah 27, buzzer 13, tombol 32, LCD SDA 21 dan SCL 22. Semua GND disatukan.
 
 Kabel DHT22 luar: kabel panjang membuat sinyal melemah. Pakai kabel sependek mungkin. Kalau perlu kabel panjang, DHT22 boleh diberi daya 5V asalkan resistor pull-up pin data tetap ke 3,3V (bukan ke 5V), supaya pin ESP32 tidak kemasukan 5V. Uji dulu dengan panjang kabel yang akan dipasang: Serial Monitor tidak boleh sering menulis "Sensor luar gagal dibaca".
 
-Menurut datasheet, MH-Z19B mengkalibrasi diri otomatis dengan menganggap nilai terendah dalam 24 jam sama dengan udara luar (sekitar 400 ppm). Jadi lab perlu mendapat udara segar (misalnya pintu dibuka) setidaknya sekali sehari. Kalau tidak, angka CO2 bisa pelan-pelan terbaca lebih rendah dari sebenarnya.
+Suhu DHT22 dalam ikut naik kalau sensor menempel pada kotak yang hangat (ESP32 dan regulator di dalamnya). Pasang sensor di luar dinding kotak, jangan di depan hembusan AC, dan jangan terkena sinar matahari langsung. Bandingkan dengan termometer biasa saat alat pertama dipasang.
 
 ### Upload ke ESP32
 
 1. Siapkan arduino-cli seperti di bagian Antigravity/VS Code di atas.
 2. Salin `wokwi/pengaturan_alat.contoh.h` menjadi `wokwi/pengaturan_alat.h`, lalu isi nama WiFi, sandi WiFi, token bot, dan Chat ID. File ini tidak ikut ke GitHub.
 3. Colokkan ESP32 dengan kabel USB data. Kalau port tidak muncul, pasang driver sesuai chip USB di papan (CP210x atau CH340).
-4. Jalankan `./wokwi/upload.sh`. Skrip menolak upload kalau `pengaturan_alat.h` belum ada, nama WiFi belum diisi, atau `PAKAI_MHZ19` bukan 1.
+4. Jalankan `./wokwi/upload.sh`. Skrip menolak upload kalau `pengaturan_alat.h` belum ada atau nama WiFi belum diisi.
 5. Lihat Serial Monitor dengan perintah yang ditampilkan di akhir upload.
 
 Yang seharusnya terlihat setelah alat menyala:
 1. Serial Monitor menulis alamat LCD yang ditemukan, lalu "WiFi terhubung".
 2. Bot mengirim pesan MENYALA.
-3. LCD menampilkan "Pemanasan CO2" dengan hitungan mundur 3 menit. Selama itu semua LED mati.
-4. Setelah 3 menit, LCD bergantian menampilkan status, angka, dan saran, dan salah satu LED menyala.
+3. Beberapa detik kemudian LCD bergantian menampilkan status, angka, dan saran, dan salah satu LED menyala.
 
 Pengaman di alat asli:
 - Tombol restart: tahan tombol 5 detik kalau alat perlu dinyalakan ulang tanpa mencabut adaptor.
@@ -205,9 +202,8 @@ Pengaman di alat asli:
 
 ## Keterbatasan
 
-- Belum diuji di hardware asli. Logika program diuji dengan simulasi di komputer (sensor, WiFi, dan Telegram tiruan) dan di Wokwi. Bagian yang hanya bisa dibuktikan di alat asli: kabel DHT22 panjang, level tegangan LCD, pembacaan MH-Z19B, dan batas waktu kirim pesan di jaringan sungguhan.
+- Belum diuji di hardware asli. Logika program diuji dengan simulasi di komputer (sensor, WiFi, dan Telegram tiruan) dan di Wokwi. Bagian yang hanya bisa dibuktikan di alat asli: kabel DHT22 panjang, level tegangan LCD, ketepatan suhu DHT22 di dalam kotak, dan batas waktu kirim pesan di jaringan sungguhan.
 - Sensor DHT22 luar awalnya di GPIO4 dan di Wokwi selalu gagal dibaca (TIMEOUT). Setelah dipindah ke GPIO19, sensor terbaca normal di Wokwi. Kenapa GPIO4 gagal belum diketahui.
-- Selama 3 menit pertama setelah menyala (pemanasan MH-Z19B), status ruangan belum dinilai, termasuk kelembapan.
 - Prediksi memakai garis lurus dari data 1 menit terakhir, jadi bisa meleset kalau perubahan tidak rata (misalnya pintu dibuka sebentar). Peringatan dini juga baru keluar 1 menit setelah tren dimulai.
 - Selama mengirim pesan bot program berhenti membaca sensor. Biasanya hanya beberapa detik, dan batas waktu di atas membatasinya sekitar 20 detik per pesan. Perhitungan tren memakai waktu baca sebenarnya, jadi hasilnya tidak ikut melenceng.
-- Kalibrasi otomatis MH-Z19B butuh udara segar setidaknya sekali sehari (lihat bagian alat asli).
+- Kadar CO2 (udara pengap karena banyak orang) tidak diukur. Sensor CO2 diganti suhu karena harganya mahal (sekitar Rp480 ribu).
