@@ -6,6 +6,18 @@ Sistem membaca kelembapan dan suhu di lab komputer, menilai kondisi ruangan deng
 
 ![Diagram blok sistem](drawio/diagram_blok.png)
 
+## Gambaran prototipe
+
+Rangkaian prototipe di Wokwi. Gambar ini dibuat otomatis dari `wokwi/diagram.json` (bukan tangkapan layar), jadi letak komponen dan jalur kabelnya sama dengan di Wokwi. Warna kabel di Wokwi: hitam GND, merah 3,3V, oranye 5V. Di alat asli, LCD disambung lewat level shifter (pengubah tegangan 3,3V ke 5V), yang tidak ada di Wokwi.
+
+![Rangkaian prototipe dari Wokwi](gambar/rangkaian_wokwi.png)
+
+Perkiraan bentuk alat jadi: kotak ABS sekitar 200 x 120 x 75 mm. LCD, 3 LED, tombol, dan lubang buzzer ada di tutup depan. Di sisi kiri ada lubang USB, lubang reset, kabel sensor luar, dan ventilasi. DHT22 dalam menempel di luar dinding kanan bagian bawah, jauh dari udara hangat ESP32. Gambar ini perkiraan, bukan foto alat.
+
+![Perkiraan tampilan alat jadi](gambar/casing_tampilan.png)
+
+![Ukuran kotak dan letak lubang](gambar/casing_ukuran.png)
+
 ## Isi folder
 
 | File | Dibuka di | Fungsi |
@@ -21,6 +33,8 @@ Sistem membaca kelembapan dan suhu di lab komputer, menilai kondisi ruangan deng
 | `python/fuzzy_kelas.py` | Terminal / VS Code | Uji fuzzy, grafik untuk laporan |
 | `python/output/` | | Grafik fungsi keanggotaan, permukaan fuzzy, tabel uji |
 | `tools/cek_fuzzy.py` | Terminal | Memastikan fuzzy di ESP32 sama dengan versi Python |
+| `tools/gambar_rangkaian.py` | Terminal | Membuat ulang `gambar/rangkaian_wokwi.png` dari `wokwi/diagram.json` |
+| `gambar/` | | Gambar rangkaian prototipe dan perkiraan bentuk kotak alat |
 
 ## Yang perlu di-download
 
