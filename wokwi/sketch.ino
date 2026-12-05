@@ -41,6 +41,7 @@ const int PIN_LED_HIJAU = 25;
 const int PIN_LED_KUNING = 26;
 const int PIN_LED_MERAH = 27;
 const int PIN_BUZZER    = 13;
+const int PIN_TOMBOL    = 32;   // tombol ke GND: tekan = halaman berikutnya, tahan 5 detik = restart
 
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
@@ -50,6 +51,8 @@ const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipa
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
 const unsigned long WAKTU_WATCHDOG  = 60000;    // ESP32 restart sendiri jika program macet 1 menit
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
+const unsigned long GANTI_HALAMAN = 3000;     // LCD berganti halaman tiap 3 detik
+const unsigned long TAHAN_RESTART = 5000;     // tombol ditahan 5 detik untuk restart
 const int   GAGAL_TAMPIL_LCD = 3;    // gagal baca 3 kali berturut-turut (6 detik) baru tampil di LCD
 const int   GAGAL_LAPOR_BOT  = 30;   // gagal baca 30 kali berturut-turut (1 menit) dilaporkan ke bot
 const int   MENIT_PREDIKSI = 30;     // prediksi dilaporkan jika BAHAYA dalam 30 menit atau kurang
@@ -351,38 +354,52 @@ void cobaKirimUlang() {
 }
 
 const char* NAMA_STATUS[3] = {"AMAN", "WASPADA", "BAHAYA"};
-const char* SINGKAT[3] = {"AMN", "WSP", "BHY"};
 
-String buatSaran(int masalahRH, bool masalahCO2, float ahDalam, float ahLuar) {
+// Saran untuk bot (kalimat lengkap) dan LCD (2 baris pendek) diambil dari tabel yang
+// sama, supaya isinya selalu sejalan.
+struct Saran { const char* bot; const char* lcd1; const char* lcd2; };
+const Saran DAFTAR_SARAN[] = {
+  /* 0 */ {"Tidak perlu tindakan.", "Tidak perlu", "tindakan"},
+  /* 1 */ {"Buka pintu singkat saja (2 sampai 3 menit) untuk CO2, lalu tutup. Nyalakan AC mode dry.", "Buka pintu 3 mnt", "lalu AC mode dry"},
+  /* 2 */ {"Nyalakan AC mode dry.", "Nyalakan AC", "mode dry"},
+  /* 3 */ {"Buka pintu singkat untuk CO2, lalu tutup. Naikkan suhu AC dan matikan mode dry.", "Buka pintu 3 mnt", "naikkan suhu AC"},
+  /* 4 */ {"Naikkan suhu AC dan matikan mode dry.", "Naikkan suhu AC", "matikan mode dry"},
+  /* 5 */ {"Buka pintu singkat untuk sirkulasi udara.", "Buka pintu", "untuk sirkulasi"},
+  /* 6 */ {"Buka pintu untuk sirkulasi, udara luar lebih kering. AC mode dry jika ada.", "Buka pintu dan", "AC mode dry"},
+  /* 7 */ {"Tahan pintu tertutup, udara luar lebih lembap. Nyalakan AC mode dry.", "Tutup pintu dan", "AC mode dry"},
+  /* 8 */ {"Buka pintu sebentar, udara luar lebih kering. Atau nyalakan AC mode dry.", "Buka pintu atau", "AC mode dry"},
+  /* 9 */ {"Buka pintu untuk sirkulasi, udara luar lebih lembap sehingga ikut membantu. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
+  /* 10 */ {"Buka pintu singkat untuk CO2, lalu tutup karena udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu 3 mnt", "naikkan suhu AC"},
+  /* 11 */ {"Buka pintu sebentar, udara luar lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
+  /* 12 */ {"Tahan pintu tertutup, udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Tutup pintu dan", "naikkan suhu AC"},
+  /* 13 */ {"Buka pintu singkat untuk sirkulasi, jangan terlalu lama karena luar lembap.", "Buka pintu 3 mnt", "lalu tutup lagi"},
+  /* 14 */ {"Buka pintu untuk sirkulasi udara.", "Buka pintu", "untuk sirkulasi"},
+};
+
+// Memilih nomor saran di DAFTAR_SARAN dari penyebab dan perbandingan udara luar
+int pilihSaran(int masalahRH, bool masalahCO2, float ahDalam, float ahLuar) {
   bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
   bool luarLebihLembap = ahLuar > ahDalam + 1.0f;
-  String s;
-  if (isnan(ahLuar) && (masalahRH != 0 || masalahCO2)) {
+  if (masalahRH == 0 && !masalahCO2) return 0;
+  if (isnan(ahLuar)) {
     // Sensor luar gagal: jangan menebak udara luar lebih kering atau lebih lembap
-    if (lembap && masalahCO2) s = "Buka pintu singkat saja (2 sampai 3 menit) untuk CO2, lalu tutup. Nyalakan AC mode dry.";
-    else if (lembap) s = "Nyalakan AC mode dry.";
-    else if (kering && masalahCO2) s = "Buka pintu singkat untuk CO2, lalu tutup. Naikkan suhu AC dan matikan mode dry.";
-    else if (kering) s = "Naikkan suhu AC dan matikan mode dry.";
-    else s = "Buka pintu singkat untuk sirkulasi udara.";
-    s += " Sensor luar tidak terbaca, saran belum membandingkan udara luar.";
-  } else if (lembap && masalahCO2) {
-    if (luarLebihLembap) s = "Buka pintu singkat saja (2 sampai 3 menit) untuk CO2, lalu tutup. Nyalakan AC mode dry.";
-    else s = "Buka pintu untuk sirkulasi, udara luar lebih kering. AC mode dry jika ada.";
-  } else if (lembap) {
-    if (luarLebihLembap) s = "Tahan pintu tertutup, udara luar lebih lembap. Nyalakan AC mode dry.";
-    else s = "Buka pintu sebentar, udara luar lebih kering. Atau nyalakan AC mode dry.";
-  } else if (kering && masalahCO2) {
-    if (luarLebihLembap) s = "Buka pintu untuk sirkulasi, udara luar lebih lembap sehingga ikut membantu. Naikkan suhu AC dan matikan mode dry.";
-    else s = "Buka pintu singkat untuk CO2, lalu tutup karena udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.";
-  } else if (kering) {
-    if (luarLebihLembap) s = "Buka pintu sebentar, udara luar lebih lembap. Naikkan suhu AC dan matikan mode dry.";
-    else s = "Tahan pintu tertutup, udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.";
-  } else if (masalahCO2) {
-    if (luarLebihLembap) s = "Buka pintu singkat untuk sirkulasi, jangan terlalu lama karena luar lembap.";
-    else s = "Buka pintu untuk sirkulasi udara.";
-  } else {
-    s = "Tidak perlu tindakan.";
+    if (lembap && masalahCO2) return 1;
+    if (lembap) return 2;
+    if (kering && masalahCO2) return 3;
+    if (kering) return 4;
+    return 5;
   }
+  if (lembap && masalahCO2) return luarLebihLembap ? 1 : 6;
+  if (lembap) return luarLebihLembap ? 7 : 8;
+  if (kering && masalahCO2) return luarLebihLembap ? 9 : 10;
+  if (kering) return luarLebihLembap ? 11 : 12;
+  return luarLebihLembap ? 13 : 14;
+}
+
+String buatSaran(int masalahRH, bool masalahCO2, float ahDalam, float ahLuar) {
+  String s = DAFTAR_SARAN[pilihSaran(masalahRH, masalahCO2, ahDalam, ahLuar)].bot;
+  if (isnan(ahLuar) && (masalahRH != 0 || masalahCO2))
+    s += " Sensor luar tidak terbaca, saran belum membandingkan udara luar.";
   return s;
 }
 
@@ -460,7 +477,7 @@ const char* alasanMenyala() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON:  return "listrik baru dinyalakan";
     case ESP_RST_EXT:      return "tombol reset ditekan";
-    case ESP_RST_SW:       return "restart oleh program";
+    case ESP_RST_SW:       return "restart lewat tombol";
     case ESP_RST_PANIC:    return "program mengalami error";
     case ESP_RST_INT_WDT:
     case ESP_RST_TASK_WDT:
@@ -498,15 +515,129 @@ void jagaWiFi() {
   }
 }
 
-void tampilLCD(float rh, float ppm, int st, float rhLuar, float suhuLuar, int prediksi) {
-  char baris1[17], baris2[17];
-  // Contoh: "H: 55% C 950 AMN", "H:100% C3000 BHY" (selalu 16 karakter)
-  snprintf(baris1, sizeof(baris1), "H:%3.0f%% C%4.0f %s", rh, ppm, SINGKAT[st]);
-  // Prediksi paling lama 30 menit, dibatasi 2 digit supaya baris tetap 16 karakter
-  if (prediksi > 0) snprintf(baris2, sizeof(baris2), "Bahaya ~%2d mnt", prediksi > 99 ? 99 : prediksi);
-  else if (isnan(rhLuar)) snprintf(baris2, sizeof(baris2), "Luar: gagal baca");
-  else snprintf(baris2, sizeof(baris2), "Luar H:%2.0f%% %2.0fC", rhLuar, suhuLuar);
-  tulisLCD(baris1, baris2);
+// ---------- Layar LCD: halaman bergantian ----------
+// Tulisan memakai bahasa sehari-hari supaya mudah dipahami orang awam. Halaman:
+// status, angka, saran (jika tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
+const int MAKS_HALAMAN = 5;
+char isiHalaman[MAKS_HALAMAN][2][17];
+int jumlahHalaman = 0;        // 0 = layar sedang dipakai pesan khusus (pemanasan, sensor gagal)
+int halamanSekarang = 0;
+unsigned long waktuGantiHalaman = 0;
+bool tombolDitahan = false;   // hitung mundur restart sedang tampil, halaman jangan ditimpa
+int stDitampilkan = -1;       // status di halaman saat ini, -1 = mulai lagi dari halaman status
+
+void tambahHalaman(const char* baris1, const char* baris2) {
+  if (jumlahHalaman >= MAKS_HALAMAN) return;
+  snprintf(isiHalaman[jumlahHalaman][0], 17, "%s", baris1);
+  snprintf(isiHalaman[jumlahHalaman][1], 17, "%s", baris2);
+  jumlahHalaman++;
+}
+
+void tulisHalaman() {
+  if (jumlahHalaman == 0 || tombolDitahan) return;
+  if (halamanSekarang >= jumlahHalaman) halamanSekarang = 0;
+  tulisLCD(isiHalaman[halamanSekarang][0], isiHalaman[halamanSekarang][1]);
+}
+
+void susunHalaman(int st, float rh, float ppm, int masalahRH, bool masalahCO2,
+                  int nomorSaran, int prediksi, bool luarGagal) {
+  char b1[17], b2[17];
+  jumlahHalaman = 0;
+
+  // 1) Status dan penyebabnya ("pengap" = CO2 tinggi, udara kurang segar)
+  const char* judul[3] = {"Udara: AMAN", "Udara: WASPADA", "Udara: BAHAYA!"};
+  const char* sebab = "Ruangan nyaman";
+  if (st > 0) {
+    if (masalahRH == RH_LEMBAP && masalahCO2) sebab = "Lembap & pengap";
+    else if (masalahRH == RH_KERING && masalahCO2) sebab = "Kering & pengap";
+    else if (masalahRH == RH_LEMBAP) sebab = "Terlalu lembap";
+    else if (masalahRH == RH_KERING) sebab = "Terlalu kering";
+    else if (masalahCO2) sebab = "Udara pengap";
+    else sebab = "Periksa ruangan";
+  }
+  tambahHalaman(judul[st], sebab);
+
+  // 2) Angka sensor
+  snprintf(b1, sizeof(b1), "Kelembapan:%4.0f%%", rh);
+  snprintf(b2, sizeof(b2), "CO2: %.0f ppm", ppm);
+  tambahHalaman(b1, b2);
+
+  // 3) Saran singkat, sama dengan saran di pesan bot
+  if (st > 0) tambahHalaman(DAFTAR_SARAN[nomorSaran].lcd1, DAFTAR_SARAN[nomorSaran].lcd2);
+
+  // 4) Prediksi, paling lama 30 menit (dibatasi 2 digit supaya muat)
+  if (prediksi > 0) {
+    snprintf(b2, sizeof(b2), "dalam ~%d menit", prediksi > 99 ? 99 : prediksi);
+    tambahHalaman("Awas! BAHAYA", b2);
+  }
+
+  // 5) Sensor luar gagal: ditulis supaya tidak gagal diam-diam
+  if (luarGagal) tambahHalaman("Sensor luar", "tidak terbaca");
+
+  // Status berubah: langsung kembali ke halaman status
+  if (st != stDitampilkan) {
+    stDitampilkan = st;
+    halamanSekarang = 0;
+    waktuGantiHalaman = millis();
+  }
+  tulisHalaman();
+}
+
+void aturLayar() {
+  if (jumlahHalaman == 0 || millis() - waktuGantiHalaman < GANTI_HALAMAN) return;
+  waktuGantiHalaman = millis();
+  halamanSekarang = (halamanSekarang + 1) % jumlahHalaman;
+  tulisHalaman();
+}
+
+// Layar dipakai pesan khusus (pemanasan, sensor gagal): rotasi halaman berhenti
+void layarKhusus(const char* baris1, const char* baris2) {
+  jumlahHalaman = 0;
+  stDitampilkan = -1;
+  if (!tombolDitahan) tulisLCD(baris1, baris2);
+}
+
+// ---------- Tombol ----------
+// Tekan sebentar: langsung ke halaman berikutnya. Tahan: hitung mundur di LCD,
+// setelah TAHAN_RESTART ESP32 restart. Dilepas sebelum itu: batal.
+// Getaran kontak tombol (bounce) disaring 50 ms.
+void aturTombol() {
+  static bool ditekan = false, bacaanTerakhir = false;
+  static unsigned long waktuBerubah = 0, waktuTekan = 0;
+  bool bacaan = digitalRead(PIN_TOMBOL) == LOW;
+  if (bacaan != bacaanTerakhir) { bacaanTerakhir = bacaan; waktuBerubah = millis(); }
+  if (millis() - waktuBerubah < 50) return;
+
+  if (bacaan && !ditekan) {            // baru ditekan
+    ditekan = true;
+    waktuTekan = millis();
+  } else if (!bacaan && ditekan) {     // dilepas
+    ditekan = false;
+    unsigned long lama = millis() - waktuTekan;
+    if (tombolDitahan) {
+      tombolDitahan = false;
+      Serial.println("Tombol dilepas, restart dibatalkan");
+      if (jumlahHalaman > 0) tulisHalaman();
+      else tulisLCD("Restart batal", "");   // ditimpa pesan khusus di pembacaan berikutnya
+    } else if (lama < 1000 && jumlahHalaman > 0) {
+      halamanSekarang = (halamanSekarang + 1) % jumlahHalaman;
+      waktuGantiHalaman = millis();
+      tulisHalaman();
+    }
+  } else if (ditekan) {                // masih ditahan
+    unsigned long lama = millis() - waktuTekan;
+    if (lama >= TAHAN_RESTART) {
+      tulisLCD("Restart...", "");
+      Serial.println("Tombol ditahan 5 detik, ESP32 restart");
+      delay(300);
+      ESP.restart();
+    } else if (lama >= 1000) {
+      tombolDitahan = true;
+      char b1[17];
+      snprintf(b1, sizeof(b1), "Restart dalam %lu", (TAHAN_RESTART - lama + 999) / 1000);
+      tulisLCD(b1, "Lepas = batal");
+    }
+  }
 }
 
 // ---------- Program utama ----------
@@ -529,6 +660,7 @@ void setup() {
   pinMode(PIN_LED_KUNING, OUTPUT);
   pinMode(PIN_LED_MERAH, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_TOMBOL, INPUT_PULLUP);
 
   dhtDalam.setup(PIN_DHT_DALAM, DHTesp::DHT22);
   dhtLuar.setup(PIN_DHT_LUAR, DHTesp::DHT22);
@@ -556,6 +688,8 @@ void setup() {
 
 void loop() {
   aturBuzzer(stTerakhir);
+  aturTombol();
+  aturLayar();
 
   if (millis() - waktuBaca < INTERVAL_BACA) return;
   waktuBaca = millis();
@@ -573,7 +707,7 @@ void loop() {
     unsigned long sisa = (PEMANASAN_CO2 - millis()) / 1000;
     char baris2[17];
     snprintf(baris2, sizeof(baris2), "sisa %lu:%02lu", sisa / 60, sisa % 60);
-    tulisLCD("Pemanasan CO2", baris2);
+    layarKhusus("Pemanasan CO2", baris2);
     setLED(-1);
     Serial.printf("Sensor CO2 pemanasan, sisa %lu detik\r\n", sisa);
     return;
@@ -599,7 +733,7 @@ void loop() {
     if (gagalBeruntun >= GAGAL_TAMPIL_LCD) {
       char baris2[17];
       snprintf(baris2, sizeof(baris2), "%s%s", gagalDalam ? "DLM " : "", gagalCO2 ? "CO2" : "");
-      tulisLCD("Sensor gagal:", baris2);
+      layarKhusus("Sensor gagal:", baris2);
       setLED(-1);           // status tidak diketahui, semua LED mati
       stTerakhir = -1;      // buzzer ikut mati
     }
@@ -649,7 +783,6 @@ void loop() {
   int prediksi = (hasilPrediksi > 0 && millis() - waktuPrediksiMulai >= PREDIKSI_STABIL) ? hasilPrediksi : -1;
 
   setLED(st);
-  tampilLCD(rh, ppm, st, rhLuar, suhuLuar, prediksi);
   Serial.printf("RH %.1f%% T %.1fC | Luar %.1f%% %.1fC | CO2 %.0f | fuzzy %.1f %s | laju RH %.2f/mnt CO2 %.1f/mnt | prediksi %d mnt\r\n",
                 rh, suhu, rhLuar, suhuLuar, ppm, nilai, NAMA_STATUS[st],
                 fabsf(lajuRH) < 0.005f ? 0.0f : lajuRH,    // supaya tidak tampil "-0.00"
@@ -658,6 +791,9 @@ void loop() {
   int masalahRH;
   bool masalahCO2;
   cariPenyebab(st, rh, ppm, masalahRH, masalahCO2);
+  int nomorSaran = pilihSaran(masalahRH, masalahCO2, kelembapanAbsolut(suhu, rh),
+                              kelembapanAbsolut(suhuLuar, rhLuar));
+  susunHalaman(st, rh, ppm, masalahRH, masalahCO2, nomorSaran, prediksi, isnan(rhLuar));
 
   // 1) Status berubah
   if (st != statusTerakhir) {
