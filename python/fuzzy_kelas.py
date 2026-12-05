@@ -19,7 +19,8 @@ rh = ctrl.Antecedent(np.arange(0, 100.1, 0.1), "kelembapan")   # %
 co2 = ctrl.Antecedent(np.arange(400, 3001, 1), "co2")           # ppm
 status = ctrl.Consequent(np.arange(0, 101, 1), "status", defuzzify_method="centroid")
 
-rh["normal"] = fuzz.trapmf(rh.universe, [0, 0, 50, 60])
+rh["kering"] = fuzz.trapmf(rh.universe, [0, 0, 35, 45])
+rh["normal"] = fuzz.trapmf(rh.universe, [35, 45, 50, 60])
 rh["tinggi"] = fuzz.trimf(rh.universe, [50, 65, 80])
 rh["sangat_tinggi"] = fuzz.trapmf(rh.universe, [70, 80, 100, 100])
 
@@ -31,12 +32,16 @@ status["aman"] = fuzz.trapmf(status.universe, [0, 0, 25, 45])
 status["waspada"] = fuzz.trimf(status.universe, [30, 50, 70])
 status["bahaya"] = fuzz.trapmf(status.universe, [55, 75, 100, 100])
 
-# ---------------- 9 aturan (sama persis dengan sketch.ino) ----------------
+# ---------------- 12 aturan (sama persis dengan sketch.ino) ----------------
 #                 CO2 baik   CO2 sedang  CO2 buruk
+# RH kering        waspada    waspada     bahaya
 # RH normal        aman       aman        waspada
 # RH tinggi        waspada    waspada     bahaya
 # RH sangat tinggi bahaya     bahaya      bahaya
 RULES = [
+    ("kering", "baik", "waspada"),
+    ("kering", "sedang", "waspada"),
+    ("kering", "buruk", "bahaya"),
     ("normal", "baik", "aman"),
     ("normal", "sedang", "aman"),
     ("normal", "buruk", "waspada"),
@@ -68,13 +73,14 @@ def label(nilai):
 
 # Titik uji, juga dipakai untuk membandingkan dengan hasil kode ESP32
 TITIK_UJI = [(45, 500), (55, 950), (62, 600), (68, 1000), (58, 1600),
-             (75, 800), (85, 600), (72, 1400), (90, 2000), (50, 1200)]
+             (75, 800), (85, 600), (72, 1400), (90, 2000), (50, 1200),
+             (20, 500), (35, 600), (25, 1600), (50, 4000)]
 
 if __name__ == "__main__":
     fig, ax = plt.subplots(3, 1, figsize=(8, 9))
     for a, var, judul in zip(ax, [rh, co2, status],
                              ["Kelembapan (%)", "CO2 (ppm)", "Status ruangan (0 sampai 100)"]):
-        for (nama, term), gaya in zip(var.terms.items(), ["-", "--", ":"]):
+        for (nama, term), gaya in zip(var.terms.items(), ["-", "--", ":", "-."]):
             a.plot(var.universe, term.mf, gaya, color="black",
                    label=nama.replace("_", " "), linewidth=1.8)
         a.set_title(judul)
@@ -85,7 +91,7 @@ if __name__ == "__main__":
     plt.savefig(os.path.join(OUT, "fungsi_keanggotaan.png"), dpi=150)
     plt.close()
 
-    xs = np.linspace(30, 100, 36)
+    xs = np.linspace(0, 100, 51)
     ys = np.linspace(400, 2500, 36)
     Z = np.array([[hitung(x, y) for x in xs] for y in ys])
     fig = plt.figure(figsize=(7, 5))
