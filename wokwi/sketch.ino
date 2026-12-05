@@ -36,6 +36,7 @@ const int PIN_BUZZER    = 13;
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
 const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering tiap 10 menit
+const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
 const int   MENIT_PREDIKSI = 30;     // prediksi dilaporkan jika BAHAYA dalam 30 menit atau kurang
 const float JARAK_HISTERESIS = 3.0;  // status turun hanya jika nilai 3 poin di bawah batas
 // ==============================================
@@ -386,6 +387,7 @@ void tampilLCD(float rh, float ppm, int st, float rhLuar, float suhuLuar, int pr
 int statusTerakhir = -1;
 unsigned long waktuKirimBahaya = 0, waktuKirimPrediksi = 0, waktuBaca = 0;
 int stTerakhir = 0;
+unsigned long waktuPrediksiMulai = 0;  // sejak kapan prediksi BAHAYA muncul terus-menerus
 
 void setup() {
   Serial.begin(115200);
@@ -454,14 +456,20 @@ void loop() {
   float lajuRH = kemiringan(riwayatRH);    // % per menit
   float lajuCO2 = kemiringan(riwayatCO2);  // ppm per menit
   float rhNanti = rh, ppmNanti = ppm;
-  int prediksi = (st != 2) ? menitKeBahaya(rh, ppm, lajuRH, lajuCO2, rhNanti, ppmNanti) : -1;
+  int hasilPrediksi = (st != 2) ? menitKeBahaya(rh, ppm, lajuRH, lajuCO2, rhNanti, ppmNanti) : -1;
+  // Di awal tren, data 1 menit terakhir masih bercampur data sebelum tren, jadi laju
+  // terhitung terlalu kecil dan perkiraan terlalu lama. Prediksi baru dipakai setelah
+  // bertahan PREDIKSI_STABIL, saat seluruh data regresi sudah berisi tren.
+  if (hasilPrediksi < 0) waktuPrediksiMulai = 0;
+  else if (waktuPrediksiMulai == 0) waktuPrediksiMulai = millis();
+  int prediksi = (hasilPrediksi > 0 && millis() - waktuPrediksiMulai >= PREDIKSI_STABIL) ? hasilPrediksi : -1;
 
   setLED(st);
   tampilLCD(rh, ppm, st, rhLuar, suhuLuar, prediksi);
   Serial.printf("RH %.1f%% T %.1fC | Luar %.1f%% %.1fC | CO2 %.0f | fuzzy %.1f %s | laju RH %.2f/mnt CO2 %.1f/mnt | prediksi %d mnt\r\n",
                 rh, suhu, rhLuar, suhuLuar, ppm, nilai, NAMA_STATUS[st],
                 fabsf(lajuRH) < 0.005f ? 0.0f : lajuRH,    // supaya tidak tampil "-0.00"
-                fabsf(lajuCO2) < 0.05f ? 0.0f : lajuCO2, prediksi);
+                fabsf(lajuCO2) < 0.05f ? 0.0f : lajuCO2, hasilPrediksi);
 
   int masalahRH;
   bool masalahCO2;
