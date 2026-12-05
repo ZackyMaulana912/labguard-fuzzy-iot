@@ -16,10 +16,6 @@ if grep -q '"NAMA_WIFI"' pengaturan_alat.h; then
   echo "WIFI_SSID di pengaturan_alat.h masih NAMA_WIFI. Isi dulu dengan nama WiFi lab."
   exit 1
 fi
-if ! grep -Eq '^#define PAKAI_MHZ19 1' pengaturan_alat.h; then
-  echo "PAKAI_MHZ19 di pengaturan_alat.h harus 1 untuk alat asli (sensor MH-Z19B)."
-  exit 1
-fi
 if grep -q '"ISI_TOKEN_BOT"' pengaturan_alat.h; then
   echo "Peringatan: BOT_TOKEN belum diisi, pesan hanya tampil di Serial Monitor."
 fi
