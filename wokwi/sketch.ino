@@ -36,6 +36,7 @@ const int PIN_BUZZER    = 13;
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
 const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering tiap 10 menit
+const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
 const int   MENIT_PREDIKSI = 30;     // prediksi dilaporkan jika BAHAYA dalam 30 menit atau kurang
 const float JARAK_HISTERESIS = 3.0;  // status turun hanya jika nilai 3 poin di bawah batas
@@ -43,6 +44,10 @@ const float JARAK_HISTERESIS = 3.0;  // status turun hanya jika nilai 3 poin di 
 
 DHTesp dhtDalam, dhtLuar;
 LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Hasil kirim: TERKIRIM, COBA_LAGI (gangguan jaringan, layak diulang), atau
+// GAGAL_TETAP (misalnya token belum diisi atau salah, percuma diulang).
+enum HasilKirim { TERKIRIM, COBA_LAGI, GAGAL_TETAP };
 
 // FUZZY-BEGIN
 // ---------- Fungsi keanggotaan ----------
@@ -260,7 +265,13 @@ String urlEncode(const String& s) {
   return hasil;
 }
 
-bool kirimTelegram(const String& pesan) {
+// ---------- Buzzer ----------
+bool buzzerNyala = false;
+void matikanBuzzer() {
+  if (buzzerNyala) { noTone(PIN_BUZZER); buzzerNyala = false; }
+}
+
+HasilKirim kirimTelegram(const String& pesan) {
   Serial.println("----- PESAN BOT -----");
   // Pesan bot memakai \n, terminal butuh \r\n supaya tiap baris mulai dari kiri
   String pesanSerial = pesan;
@@ -269,22 +280,59 @@ bool kirimTelegram(const String& pesan) {
   Serial.println("---------------------");
   if (String(BOT_TOKEN) == "ISI_TOKEN_BOT") {
     Serial.println("[BOT] Token belum diisi, pesan hanya ditampilkan di Serial.");
-    return false;
+    return GAGAL_TETAP;
   }
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[BOT] WiFi tidak terhubung.");
-    return false;
+    Serial.println("[BOT] WiFi tidak terhubung, pesan dicoba lagi nanti.");
+    return COBA_LAGI;
   }
+  // Mengirim bisa makan waktu beberapa detik. Buzzer dimatikan dulu supaya tidak
+  // berbunyi terus tanpa putus.
+  matikanBuzzer();
   WiFiClientSecure klien;
   klien.setInsecure();
+  klien.setHandshakeTimeout(10);   // detik. Bawaannya 120 detik, terlalu lama saat internet putus-putus
   HTTPClient http;
+  http.setConnectTimeout(5000);    // ms
+  http.setTimeout(5000);           // ms
   String url = String("https://api.telegram.org/bot") + BOT_TOKEN +
                "/sendMessage?chat_id=" + CHAT_ID + "&text=" + urlEncode(pesan);
   http.begin(klien, url);
   int kode = http.GET();
   http.end();
   Serial.printf("[BOT] Kode HTTP: %d\r\n", kode);
-  return kode == 200;
+  if (kode == 200) return TERKIRIM;
+  if (kode < 0 || kode == 429 || kode >= 500) return COBA_LAGI;   // jaringan, antre, atau server
+  return GAGAL_TETAP;                                             // misalnya 401: token salah
+}
+
+// Pesan penting (status berubah, pengingat BAHAYA) yang
+// gagal karena jaringan disimpan dan dicoba ulang: 30 detik, lalu jedanya dilipatgandakan
+// sampai paling lama 5 menit. Hanya pesan terakhir yang disimpan, karena isinya kondisi
+// terbaru ruangan.
+String pesanTertunda = "";
+unsigned long waktuTertunda = 0, waktuCobaLagi = 0, jedaCobaLagi = 0;
+
+void kirimPenting(const String& pesan) {
+  if (kirimTelegram(pesan) == COBA_LAGI) {
+    pesanTertunda = pesan;
+    waktuTertunda = waktuCobaLagi = millis();
+    jedaCobaLagi = 30000;
+  } else {
+    pesanTertunda = "";
+  }
+}
+
+void cobaKirimUlang() {
+  if (pesanTertunda.length() == 0 || millis() - waktuCobaLagi < jedaCobaLagi) return;
+  unsigned long menit = (millis() - waktuTertunda) / 60000;
+  String catatan = "\n(Pesan ini tertunda " + String((float)menit, 0) + " menit karena gangguan jaringan)";
+  if (kirimTelegram(pesanTertunda + catatan) == COBA_LAGI) {
+    waktuCobaLagi = millis();
+    jedaCobaLagi = (jedaCobaLagi * 2 > 300000UL) ? 300000UL : jedaCobaLagi * 2;
+  } else {
+    pesanTertunda = "";
+  }
 }
 
 const char* NAMA_STATUS[3] = {"AMAN", "WASPADA", "BAHAYA"};
@@ -357,17 +405,30 @@ void setLED(int st) {
 
 void aturBuzzer(int st) {
   // BAHAYA: bunyi putus-putus 0,5 detik
-  static bool nyala = false;
   static unsigned long terakhir = 0;
   if (st != 2) {
-    if (nyala) { noTone(PIN_BUZZER); nyala = false; }
+    matikanBuzzer();
     return;
   }
   if (millis() - terakhir >= 500) {
     terakhir = millis();
-    nyala = !nyala;
-    if (nyala) tone(PIN_BUZZER, 1000);
+    buzzerNyala = !buzzerNyala;
+    if (buzzerNyala) tone(PIN_BUZZER, 1000);
     else noTone(PIN_BUZZER);
+  }
+}
+
+// WiFi biasanya menyambung ulang sendiri. Jika tetap putus lebih dari
+// BATAS_WIFI_PUTUS (misalnya sandi sempat ditolak saat router restart), mulai ulang.
+unsigned long waktuWifiPutus = 0;
+void jagaWiFi() {
+  if (WiFi.status() == WL_CONNECTED) { waktuWifiPutus = 0; return; }
+  if (waktuWifiPutus == 0) { waktuWifiPutus = millis(); return; }
+  if (millis() - waktuWifiPutus >= BATAS_WIFI_PUTUS) {
+    Serial.println("WiFi putus lebih dari 30 detik, menyambung ulang");
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    waktuWifiPutus = millis();
   }
 }
 
@@ -412,7 +473,7 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long mulai = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - mulai < 15000) delay(250);
-  Serial.println(WiFi.status() == WL_CONNECTED ? "WiFi terhubung" : "WiFi gagal, lanjut tanpa bot");
+  Serial.println(WiFi.status() == WL_CONNECTED ? "WiFi terhubung" : "WiFi gagal, lanjut tanpa bot (dicoba lagi nanti)");
   lcd.clear();
 }
 
@@ -421,6 +482,9 @@ void loop() {
 
   if (millis() - waktuBaca < INTERVAL_BACA) return;
   waktuBaca = millis();
+
+  jagaWiFi();
+  cobaKirimUlang();
 
   TempAndHumidity dalam = dhtDalam.getTempAndHumidity();
   TempAndHumidity luar = dhtLuar.getTempAndHumidity();
@@ -479,16 +543,16 @@ void loop() {
   if (st != statusTerakhir) {
     if (statusTerakhir != -1 || st != 0) {
       const char* judul = (st == 2) ? "BAHAYA" : (st == 1) ? "WASPADA" : "PULIH";
-      kirimTelegram(buatPesan(judul, st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
-                              masalahRH, masalahCO2, true, ""));
+      kirimPenting(buatPesan(judul, st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
+                             masalahRH, masalahCO2, true, ""));
     }
     if (st == 2) waktuKirimBahaya = millis();
     statusTerakhir = st;
   }
   // 2) Masih BAHAYA, ingatkan ulang
   else if (st == 2 && millis() - waktuKirimBahaya >= ULANG_BAHAYA) {
-    kirimTelegram(buatPesan("BAHAYA MASIH BERLANGSUNG", st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
-                            masalahRH, masalahCO2, true, ""));
+    kirimPenting(buatPesan("BAHAYA MASIH BERLANGSUNG", st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
+                           masalahRH, masalahCO2, true, ""));
     waktuKirimBahaya = millis();
   }
 
