@@ -13,9 +13,9 @@ from fuzzy_kelas import hitung, label, TITIK_UJI  # noqa: E402
 
 sketch = open(os.path.join(ROOT, "wokwi", "sketch.ino")).read()
 blok = sketch.split("// FUZZY-BEGIN")[1].split("// FUZZY-END")[0]
-# Titik uji dari Python ditambah grid kasar, termasuk nilai di luar rentang sensor
-# (kelembapan di bawah 0 dan di atas 100, CO2 di bawah 400 dan di atas 3000 ppm)
-GRID = [(r, c) for r in range(-5, 106, 5) for c in range(300, 3201, 100)]
+# Titik uji dari Python ditambah grid kasar, termasuk nilai di luar rentang fungsi
+# keanggotaan (kelembapan di bawah 0 dan di atas 100, suhu di bawah 10 dan di atas 40 C)
+GRID = [(r, t / 2) for r in range(-5, 106, 5) for t in range(10, 91, 1)]
 SEMUA = list(TITIK_UJI) + GRID
 titik = ",".join(f"{{{r},{c}}}" for r, c in SEMUA)
 kode = ("#include <math.h>\n#include <stdio.h>\n" + blok +
@@ -39,7 +39,7 @@ for i, ((r, c), baris) in enumerate(zip(SEMUA, hasil)):
     cocok = NAMA[int(st_cpp)] == label(v_py) and abs(float(v_cpp) - v_py) < 1.0
     gagal += not cocok
     if i < len(TITIK_UJI) or not cocok:
-        print(f"RH {r:>3} CO2 {c:>5}  C++ {float(v_cpp):6.2f} {NAMA[int(st_cpp)]:8s} "
+        print(f"RH {r:>3} Suhu {c:>5}  C++ {float(v_cpp):6.2f} {NAMA[int(st_cpp)]:8s} "
               f"Python {v_py:6.2f} {label(v_py):8s} {'v' if cocok else 'x'}")
 print(f"Grid {len(GRID)} titik ikut dicek, selisih nilai terbesar {selisih_maks:.3f}")
 print("SEMUA COCOK" if gagal == 0 else f"{gagal} TITIK TIDAK COCOK")

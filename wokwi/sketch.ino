@@ -1,9 +1,9 @@
 /*
-  Sistem Peringatan Dini Kelembapan dan CO2 Lab Komputer
-  Metode : Fuzzy Mamdani (2 input, 12 aturan) + prediksi tren
+  Sistem Peringatan Dini Kelembapan dan Suhu Lab Komputer
+  Metode : Fuzzy Mamdani (2 input: kelembapan dan suhu dalam, 12 aturan) + prediksi tren
   Board  : ESP32 DevKit (modul ESP32-WROOM-32)
-  Sensor : DHT22 dalam, DHT22 luar (koridor), sensor CO2 MH-Z19B
-           (di Wokwi CO2 diganti potensiometer)
+  Sensor : DHT22 dalam (kelembapan dan suhu untuk fuzzy),
+           DHT22 luar di koridor (hanya untuk saran)
   Output : LED status, buzzer, LCD 16x2 I2C, bot Telegram
 */
 
@@ -20,7 +20,7 @@
 
 // ================= PENGATURAN =================
 // Untuk alat asli: salin pengaturan_alat.contoh.h menjadi pengaturan_alat.h di folder
-// yang sama, lalu isi WiFi, token bot, dan PAKAI_MHZ19. File itu tidak ikut ke GitHub.
+// yang sama, lalu isi WiFi dan token bot. File itu tidak ikut ke GitHub.
 // Tanpa file itu (misalnya di Wokwi), dipakai pengaturan simulasi di bawah.
 #if __has_include("pengaturan_alat.h")
 #include "pengaturan_alat.h"
@@ -29,14 +29,11 @@
 #define WIFI_PASS ""
 #define BOT_TOKEN "ISI_TOKEN_BOT"   // dari @BotFather
 #define CHAT_ID   "ISI_CHAT_ID"     // dari @userinfobot
-// 0 = simulasi (potensiometer), 1 = sensor MH-Z19B asli (UART2: RX 16, TX 17)
-#define PAKAI_MHZ19 0
 #endif
 const char* NAMA_RUANG = "Lab Komputer";
 
 const int PIN_DHT_DALAM = 15;
 const int PIN_DHT_LUAR  = 19;
-const int PIN_CO2_POT   = 34;
 const int PIN_LED_HIJAU = 25;
 const int PIN_LED_KUNING = 26;
 const int PIN_LED_MERAH = 27;
@@ -46,7 +43,6 @@ const int PIN_TOMBOL    = 32;   // tombol ke GND: tekan = halaman berikutnya, ta
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
 const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering tiap 10 menit
-const unsigned long PEMANASAN_CO2   = 180000;   // MH-Z19B butuh pemanasan 3 menit
 const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipakai selama 1 menit
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
 const unsigned long WAKTU_WATCHDOG  = 60000;    // ESP32 restart sendiri jika program macet 1 menit
@@ -82,7 +78,7 @@ float tri(float x, float a, float b, float c) {
 }
 
 // Nilai dibatasi dulu ke rentang fungsi keanggotaan, karena sensor asli bisa
-// membaca di luar rentang (MH-Z19B sampai 5000 ppm). Tanpa ini semua kelompok
+// membaca di luar rentang (DHT22 sampai -40 dan 80 C). Tanpa ini semua kelompok
 // bernilai 0 dan penyebab status tidak terbaca.
 // Kelembapan: 0 kering, 1 normal, 2 tinggi, 3 sangat tinggi
 void muKelembapan(float rh, float mu[4]) {
@@ -93,13 +89,13 @@ void muKelembapan(float rh, float mu[4]) {
   mu[2] = tri(rh, 50, 65, 80);
   mu[3] = trap(rh, 70, 80, 100, 100);
 }
-// CO2: 0 baik, 1 sedang, 2 buruk
-void muCO2(float ppm, float mu[3]) {
-  if (ppm < 400) ppm = 400;
-  if (ppm > 3000) ppm = 3000;
-  mu[0] = trap(ppm, 400, 400, 700, 900);
-  mu[1] = tri(ppm, 700, 1000, 1300);
-  mu[2] = trap(ppm, 1000, 1400, 3000, 3000);
+// Suhu (C): 0 dingin, 1 nyaman, 2 panas
+void muSuhu(float suhu, float mu[3]) {
+  if (suhu < 10) suhu = 10;
+  if (suhu > 40) suhu = 40;
+  mu[0] = trap(suhu, 10, 10, 20, 23);
+  mu[1] = trap(suhu, 20, 23, 26, 29);
+  mu[2] = trap(suhu, 26, 29, 40, 40);
 }
 // Status: 0 aman, 1 waspada, 2 bahaya
 float muStatus(int k, float x) {
@@ -108,24 +104,24 @@ float muStatus(int k, float x) {
   return trap(x, 55, 75, 100, 100);
 }
 
-// Basis aturan [kelembapan][co2] -> status (12 aturan)
+// Basis aturan [kelembapan][suhu] -> status (12 aturan)
 const int ATURAN[4][3] = {
-  {1, 1, 2},   // RH kering       : baik, sedang, buruk
-  {0, 0, 1},   // RH normal
+  {1, 1, 2},   // RH kering       : dingin, nyaman, panas
+  {1, 0, 1},   // RH normal
   {1, 1, 2},   // RH tinggi
   {2, 2, 2}    // RH sangat tinggi
 };
 
 // Mamdani: AND = min, agregasi = max, defuzzifikasi = centroid
-float hitungFuzzy(float rh, float ppm) {
-  float mRH[4], mC[3];
+float hitungFuzzy(float rh, float suhu) {
+  float mRH[4], mT[3];
   muKelembapan(rh, mRH);
-  muCO2(ppm, mC);
+  muSuhu(suhu, mT);
 
   float kekuatan[3] = {0, 0, 0};
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 3; j++) {
-      float w = fminf(mRH[i], mC[j]);
+      float w = fminf(mRH[i], mT[j]);
       int k = ATURAN[i][j];
       if (w > kekuatan[k]) kekuatan[k] = w;
     }
@@ -171,42 +167,46 @@ int statusHisteresis(float nilai, int sebelumnya) {
 }
 
 // Penyebab status diambil dari aturan fuzzy yang menghasilkan WASPADA atau BAHAYA:
-// udara kering, kelembapan tinggi/sangat tinggi, dan/atau CO2 buruk. Faktor yang jauh
-// lebih lemah (kurang dari separuh faktor terkuat) tidak disebut.
+// udara kering atau lembap, dan/atau suhu dingin atau panas. Faktor yang jauh lebih
+// lemah (kurang dari separuh faktor terkuat) tidak disebut.
 // masalahRH: 0 tidak ada, RH_LEMBAP terlalu lembap, RH_KERING terlalu kering.
+// masalahSuhu: 0 tidak ada, SUHU_PANAS terlalu panas, SUHU_DINGIN terlalu dingin.
 const int RH_KERING = -1, RH_LEMBAP = 1;
-void cariPenyebab(int st, float rh, float ppm, int& masalahRH, bool& masalahCO2) {
+const int SUHU_DINGIN = -1, SUHU_PANAS = 1;
+void cariPenyebab(int st, float rh, float suhu, int& masalahRH, int& masalahSuhu) {
   masalahRH = 0;
-  masalahCO2 = false;
+  masalahSuhu = 0;
   if (st == 0) return;
-  float mRH[4], mC[3];
+  float mRH[4], mT[3];
   muKelembapan(rh, mRH);
-  muCO2(ppm, mC);
-  float sKering = 0, sLembap = 0, sCO2 = 0;
+  muSuhu(suhu, mT);
+  float sKering = 0, sLembap = 0, sDingin = 0, sPanas = 0;
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 3; j++) {
       if (ATURAN[i][j] == 0) continue;
-      float w = fminf(mRH[i], mC[j]);
+      float w = fminf(mRH[i], mT[j]);
       if (i == 0) sKering = fmaxf(sKering, w);
       if (i >= 2) sLembap = fmaxf(sLembap, w);
-      if (j == 2) sCO2 = fmaxf(sCO2, w);
+      if (j == 0) sDingin = fmaxf(sDingin, w);
+      if (j == 2) sPanas = fmaxf(sPanas, w);
     }
   }
-  float terkuat = fmaxf(fmaxf(sKering, sLembap), sCO2);
+  float terkuat = fmaxf(fmaxf(sKering, sLembap), fmaxf(sDingin, sPanas));
   if (sLembap > 0 && sLembap >= 0.5f * terkuat) masalahRH = RH_LEMBAP;
   else if (sKering > 0 && sKering >= 0.5f * terkuat) masalahRH = RH_KERING;
-  masalahCO2 = sCO2 > 0 && sCO2 >= 0.5f * terkuat;
+  if (sPanas > 0 && sPanas >= 0.5f * terkuat) masalahSuhu = SUHU_PANAS;
+  else if (sDingin > 0 && sDingin >= 0.5f * terkuat) masalahSuhu = SUHU_DINGIN;
 }
 
 // ---------- Prediksi tren (regresi linear) ----------
 const int N_RIWAYAT = 30;   // 30 sampel x 2 detik = 1 menit
-float riwayatRH[N_RIWAYAT], riwayatCO2[N_RIWAYAT];
+float riwayatRH[N_RIWAYAT], riwayatSuhu[N_RIWAYAT];
 unsigned long riwayatWaktu[N_RIWAYAT];
 int jumlahSampel = 0, indeksSampel = 0;
 
-void simpanRiwayat(float rh, float ppm) {
+void simpanRiwayat(float rh, float suhu) {
   riwayatRH[indeksSampel] = rh;
-  riwayatCO2[indeksSampel] = ppm;
+  riwayatSuhu[indeksSampel] = suhu;
   riwayatWaktu[indeksSampel] = millis();
   indeksSampel = (indeksSampel + 1) % N_RIWAYAT;
   if (jumlahSampel < N_RIWAYAT) jumlahSampel++;
@@ -232,37 +232,17 @@ float kemiringan(float* data) {
 
 // Menit sampai fuzzy masuk BAHAYA jika tren sekarang berlanjut, dicek tiap menit
 // sampai MENIT_PREDIKSI. Mengembalikan -1 jika tidak diperkirakan BAHAYA.
-// rhNanti dan ppmNanti berisi perkiraan nilai saat BAHAYA, untuk menyusun saran.
-int menitKeBahaya(float rh, float ppm, float lajuRH, float lajuCO2,
-                  float& rhNanti, float& ppmNanti) {
-  // Kelembapan yang turun juga dihitung, karena udara kering ditambah CO2 buruk bisa BAHAYA
-  if (fabsf(lajuRH) <= 0.01f && lajuCO2 <= 0.01f) return -1;   // tidak ada tren
+// rhNanti dan suhuNanti berisi perkiraan nilai saat BAHAYA, untuk menyusun saran.
+int menitKeBahaya(float rh, float suhu, float lajuRH, float lajuSuhu,
+                  float& rhNanti, float& suhuNanti) {
+  // Naik dan turun sama-sama dihitung, karena udara kering ditambah suhu panas juga BAHAYA
+  if (fabsf(lajuRH) <= 0.01f && fabsf(lajuSuhu) <= 0.01f) return -1;   // tidak ada tren
   for (int m = 1; m <= MENIT_PREDIKSI; m++) {
     rhNanti = rh + lajuRH * m;
-    ppmNanti = ppm + lajuCO2 * m;
-    if (labelStatus(hitungFuzzy(rhNanti, ppmNanti)) == 2) return m;
+    suhuNanti = suhu + lajuSuhu * m;
+    if (labelStatus(hitungFuzzy(rhNanti, suhuNanti)) == 2) return m;
   }
   return -1;
-}
-
-// ---------- Sensor ----------
-float bacaCO2() {
-#if PAKAI_MHZ19
-  const uint8_t perintah[9] = {0xFF, 0x01, 0x86, 0, 0, 0, 0, 0, 0x79};
-  uint8_t balas[9];
-  while (Serial2.available()) Serial2.read();
-  Serial2.write(perintah, 9);
-  if (Serial2.readBytes(balas, 9) == 9 && balas[0] == 0xFF && balas[1] == 0x86) {
-    // Checksum MH-Z19B: 0xFF dikurangi jumlah byte 1 sampai 7, ditambah 1
-    uint8_t jumlah = 0;
-    for (int i = 1; i < 8; i++) jumlah += balas[i];
-    if ((uint8_t)(0xFF - jumlah + 1) == balas[8]) return balas[2] * 256 + balas[3];
-  }
-  return -1;
-#else
-  int adc = analogRead(PIN_CO2_POT);           // 0 sampai 4095
-  return 400 + (adc / 4095.0f) * 2600;         // 400 sampai 3000 ppm
-#endif
 }
 
 // ---------- Telegram ----------
@@ -360,53 +340,53 @@ const char* NAMA_STATUS[3] = {"AMAN", "WASPADA", "BAHAYA"};
 struct Saran { const char* bot; const char* lcd1; const char* lcd2; };
 const Saran DAFTAR_SARAN[] = {
   /* 0 */ {"Tidak perlu tindakan.", "Tidak perlu", "tindakan"},
-  /* 1 */ {"Buka pintu singkat saja (2 sampai 3 menit) untuk CO2, lalu tutup. Nyalakan AC mode dry.", "Buka pintu 3 mnt", "lalu AC mode dry"},
-  /* 2 */ {"Nyalakan AC mode dry.", "Nyalakan AC", "mode dry"},
-  /* 3 */ {"Buka pintu singkat untuk CO2, lalu tutup. Naikkan suhu AC dan matikan mode dry.", "Buka pintu 3 mnt", "naikkan suhu AC"},
-  /* 4 */ {"Naikkan suhu AC dan matikan mode dry.", "Naikkan suhu AC", "matikan mode dry"},
-  /* 5 */ {"Buka pintu singkat untuk sirkulasi udara.", "Buka pintu", "untuk sirkulasi"},
-  /* 6 */ {"Buka pintu untuk sirkulasi, udara luar lebih kering. AC mode dry jika ada.", "Buka pintu dan", "AC mode dry"},
-  /* 7 */ {"Tahan pintu tertutup, udara luar lebih lembap. Nyalakan AC mode dry.", "Tutup pintu dan", "AC mode dry"},
-  /* 8 */ {"Buka pintu sebentar, udara luar lebih kering. Atau nyalakan AC mode dry.", "Buka pintu atau", "AC mode dry"},
-  /* 9 */ {"Buka pintu untuk sirkulasi, udara luar lebih lembap sehingga ikut membantu. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
-  /* 10 */ {"Buka pintu singkat untuk CO2, lalu tutup karena udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu 3 mnt", "naikkan suhu AC"},
-  /* 11 */ {"Buka pintu sebentar, udara luar lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
-  /* 12 */ {"Tahan pintu tertutup, udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Tutup pintu dan", "naikkan suhu AC"},
-  /* 13 */ {"Buka pintu singkat untuk sirkulasi, jangan terlalu lama karena luar lembap.", "Buka pintu 3 mnt", "lalu tutup lagi"},
-  /* 14 */ {"Buka pintu untuk sirkulasi udara.", "Buka pintu", "untuk sirkulasi"},
+  /* 1 */ {"Nyalakan AC mode dry.", "Nyalakan AC", "mode dry"},
+  /* 2 */ {"Naikkan suhu AC dan matikan mode dry.", "Naikkan suhu AC", "matikan mode dry"},
+  /* 3 */ {"Buka pintu sebentar, udara luar lebih kering. Atau nyalakan AC mode dry.", "Buka pintu atau", "AC mode dry"},
+  /* 4 */ {"Tahan pintu tertutup, udara luar lebih lembap. Nyalakan AC mode dry.", "Tutup pintu dan", "AC mode dry"},
+  /* 5 */ {"Buka pintu sebentar, udara luar lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
+  /* 6 */ {"Tahan pintu tertutup, udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Tutup pintu dan", "naikkan suhu AC"},
+  /* 7 */ {"Pastikan AC menyala, turunkan suhu AC, dan tutup pintu supaya udara dingin tidak keluar.", "Turunkan suhu AC", "dan tutup pintu"},
+  /* 8 */ {"Naikkan suhu AC ke 23 sampai 26 C, ruangan terlalu dingin.", "Naikkan suhu AC", "ke 23-26 C"},
+  /* 9 */ {"Tutup pintu, pastikan AC menyala, dan turunkan suhu AC. AC yang mendinginkan juga mengurangi kelembapan.", "Turunkan suhu AC", "dan tutup pintu"},
+  /* 10 */ {"Naikkan suhu AC dan nyalakan mode dry, supaya ruangan tidak dingin dan lembap.", "Naikkan suhu AC", "pakai mode dry"},
+  /* 11 */ {"Pastikan AC menyala dengan mode cool (bukan dry), lalu tutup pintu.", "AC mode cool", "dan tutup pintu"},
 };
 
-// Memilih nomor saran di DAFTAR_SARAN dari penyebab dan perbandingan udara luar
-int pilihSaran(int masalahRH, bool masalahCO2, float ahDalam, float ahLuar) {
-  bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
-  bool luarLebihLembap = ahLuar > ahDalam + 1.0f;
-  if (masalahRH == 0 && !masalahCO2) return 0;
-  if (isnan(ahLuar)) {
-    // Sensor luar gagal: jangan menebak udara luar lebih kering atau lebih lembap
-    if (lembap && masalahCO2) return 1;
-    if (lembap) return 2;
-    if (kering && masalahCO2) return 3;
-    if (kering) return 4;
-    return 5;
-  }
-  if (lembap && masalahCO2) return luarLebihLembap ? 1 : 6;
-  if (lembap) return luarLebihLembap ? 7 : 8;
-  if (kering && masalahCO2) return luarLebihLembap ? 9 : 10;
-  if (kering) return luarLebihLembap ? 11 : 12;
-  return luarLebihLembap ? 13 : 14;
+// Memilih nomor saran di DAFTAR_SARAN dari penyebab. Udara luar (kelembapan absolut)
+// hanya dipakai saat masalahnya kelembapan saja; masalah suhu diatasi lewat AC dengan
+// pintu tertutup, jadi tidak bergantung pada udara luar.
+bool saranPakaiLuar(int masalahRH, int masalahSuhu) {
+  return masalahRH != 0 && masalahSuhu == 0;
 }
 
-String buatSaran(int masalahRH, bool masalahCO2, float ahDalam, float ahLuar) {
-  String s = DAFTAR_SARAN[pilihSaran(masalahRH, masalahCO2, ahDalam, ahLuar)].bot;
-  if (isnan(ahLuar) && (masalahRH != 0 || masalahCO2))
+int pilihSaran(int masalahRH, int masalahSuhu, float ahDalam, float ahLuar) {
+  bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
+  bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;
+  if (masalahRH == 0 && masalahSuhu == 0) return 0;
+  if (lembap && panas) return 9;
+  if (lembap && dingin) return 10;
+  if (kering && panas) return 11;
+  if (kering && dingin) return 2;
+  if (panas) return 7;
+  if (dingin) return 8;
+  // Kelembapan saja: bandingkan dengan udara luar. Sensor luar gagal: jangan menebak.
+  bool luarLebihLembap = ahLuar > ahDalam + 1.0f;
+  if (lembap) return isnan(ahLuar) ? 1 : luarLebihLembap ? 4 : 3;
+  return isnan(ahLuar) ? 2 : luarLebihLembap ? 5 : 6;
+}
+
+String buatSaran(int masalahRH, int masalahSuhu, float ahDalam, float ahLuar) {
+  String s = DAFTAR_SARAN[pilihSaran(masalahRH, masalahSuhu, ahDalam, ahLuar)].bot;
+  if (isnan(ahLuar) && saranPakaiLuar(masalahRH, masalahSuhu))
     s += " Sensor luar tidak terbaca, saran belum membandingkan udara luar.";
   return s;
 }
 
-// masalahRH dan masalahCO2 dari cariPenyebab(). tulisPenyebab false untuk pesan
+// masalahRH dan masalahSuhu dari cariPenyebab(). tulisPenyebab false untuk pesan
 // prediksi, karena pemicunya sudah dijelaskan di baris tambahan.
 String buatPesan(const char* judul, int st, float nilai, float rh, float suhu,
-                 float ppm, float rhLuar, float suhuLuar, int masalahRH, bool masalahCO2,
+                 float rhLuar, float suhuLuar, int masalahRH, int masalahSuhu,
                  bool tulisPenyebab, const String& tambahan) {
   float ahDalam = kelembapanAbsolut(suhu, rh);
   float ahLuar = kelembapanAbsolut(suhuLuar, rhLuar);
@@ -415,16 +395,20 @@ String buatPesan(const char* judul, int st, float nilai, float rh, float suhu,
   p += "Dalam: " + String(rh, 0) + "% , " + String(suhu, 1) + " C\n";
   if (isnan(rhLuar)) p += "Luar : tidak terbaca\n";
   else p += "Luar : " + String(rhLuar, 0) + "% , " + String(suhuLuar, 1) + " C\n";
-  p += "CO2  : " + String(ppm, 0) + " ppm\n";
   if (tulisPenyebab) {
-    if (masalahRH == RH_LEMBAP && masalahCO2) p += "Penyebab: kelembapan dan CO2 tinggi\n";
-    else if (masalahRH == RH_KERING && masalahCO2) p += "Penyebab: udara terlalu kering dan CO2 tinggi\n";
-    else if (masalahRH == RH_LEMBAP) p += "Penyebab: kelembapan tinggi, risiko embun dan korosi pada komputer\n";
-    else if (masalahRH == RH_KERING) p += "Penyebab: udara terlalu kering, risiko listrik statis pada komputer\n";
-    else if (masalahCO2) p += "Penyebab: CO2 tinggi, sirkulasi udara kurang\n";
+    bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
+    bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;
+    if (lembap && panas) p += "Penyebab: ruangan panas dan lembap, terasa gerah dan komputer mudah kepanasan\n";
+    else if (lembap && dingin) p += "Penyebab: ruangan dingin dan lembap, risiko embun pada perangkat\n";
+    else if (kering && panas) p += "Penyebab: ruangan panas dan kering, AC kemungkinan tidak mendinginkan\n";
+    else if (kering && dingin) p += "Penyebab: ruangan dingin dan kering, risiko listrik statis pada komputer\n";
+    else if (lembap) p += "Penyebab: kelembapan tinggi, risiko embun dan korosi pada komputer\n";
+    else if (kering) p += "Penyebab: udara terlalu kering, risiko listrik statis pada komputer\n";
+    else if (panas) p += "Penyebab: suhu terlalu panas, tidak nyaman dan komputer mudah kepanasan\n";
+    else if (dingin) p += "Penyebab: suhu terlalu dingin, tidak nyaman dan boros listrik AC\n";
   }
   if (tambahan.length() > 0) p += tambahan + "\n";
-  p += "Saran: " + buatSaran(masalahRH, masalahCO2, ahDalam, ahLuar);
+  p += "Saran: " + buatSaran(masalahRH, masalahSuhu, ahDalam, ahLuar);
   return p;
 }
 
@@ -520,7 +504,7 @@ void jagaWiFi() {
 // status, angka, saran (jika tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
 const int MAKS_HALAMAN = 5;
 char isiHalaman[MAKS_HALAMAN][2][17];
-int jumlahHalaman = 0;        // 0 = layar sedang dipakai pesan khusus (pemanasan, sensor gagal)
+int jumlahHalaman = 0;        // 0 = layar sedang dipakai pesan khusus (sensor gagal)
 int halamanSekarang = 0;
 unsigned long waktuGantiHalaman = 0;
 bool tombolDitahan = false;   // hitung mundur restart sedang tampil, halaman jangan ditimpa
@@ -539,27 +523,32 @@ void tulisHalaman() {
   tulisLCD(isiHalaman[halamanSekarang][0], isiHalaman[halamanSekarang][1]);
 }
 
-void susunHalaman(int st, float rh, float ppm, int masalahRH, bool masalahCO2,
+void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
                   int nomorSaran, int prediksi, bool luarGagal) {
   char b1[17], b2[17];
   jumlahHalaman = 0;
 
-  // 1) Status dan penyebabnya ("pengap" = CO2 tinggi, udara kurang segar)
+  // 1) Status dan penyebabnya
   const char* judul[3] = {"Udara: AMAN", "Udara: WASPADA", "Udara: BAHAYA!"};
   const char* sebab = "Ruangan nyaman";
   if (st > 0) {
-    if (masalahRH == RH_LEMBAP && masalahCO2) sebab = "Lembap & pengap";
-    else if (masalahRH == RH_KERING && masalahCO2) sebab = "Kering & pengap";
-    else if (masalahRH == RH_LEMBAP) sebab = "Terlalu lembap";
-    else if (masalahRH == RH_KERING) sebab = "Terlalu kering";
-    else if (masalahCO2) sebab = "Udara pengap";
+    bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
+    bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;
+    if (lembap && panas) sebab = "Panas & lembap";
+    else if (lembap && dingin) sebab = "Dingin & lembap";
+    else if (kering && panas) sebab = "Panas & kering";
+    else if (kering && dingin) sebab = "Dingin & kering";
+    else if (lembap) sebab = "Terlalu lembap";
+    else if (kering) sebab = "Terlalu kering";
+    else if (panas) sebab = "Terlalu panas";
+    else if (dingin) sebab = "Terlalu dingin";
     else sebab = "Periksa ruangan";
   }
   tambahHalaman(judul[st], sebab);
 
   // 2) Angka sensor
   snprintf(b1, sizeof(b1), "Kelembapan:%4.0f%%", rh);
-  snprintf(b2, sizeof(b2), "CO2: %.0f ppm", ppm);
+  snprintf(b2, sizeof(b2), "Suhu:%7.1f C", suhu);
   tambahHalaman(b1, b2);
 
   // 3) Saran singkat, sama dengan saran di pesan bot
@@ -590,7 +579,7 @@ void aturLayar() {
   tulisHalaman();
 }
 
-// Layar dipakai pesan khusus (pemanasan, sensor gagal): rotasi halaman berhenti
+// Layar dipakai pesan khusus (sensor gagal): rotasi halaman berhenti
 void layarKhusus(const char* baris1, const char* baris2) {
   jumlahHalaman = 0;
   stDitampilkan = -1;
@@ -652,10 +641,6 @@ unsigned long waktuPrediksiMulai = 0;  // sejak kapan prediksi BAHAYA muncul ter
 
 void setup() {
   Serial.begin(115200);
-#if PAKAI_MHZ19
-  Serial2.begin(9600, SERIAL_8N1, 16, 17);
-  Serial2.setTimeout(200);
-#endif
   pinMode(PIN_LED_HIJAU, OUTPUT);
   pinMode(PIN_LED_KUNING, OUTPUT);
   pinMode(PIN_LED_MERAH, OUTPUT);
@@ -680,9 +665,6 @@ void setup() {
 
   String info = String("[MENYALA] ") + NAMA_RUANG + "\nSistem mulai memantau. Penyebab menyala: " +
                 alasanMenyala() + ".";
-#if PAKAI_MHZ19
-  info += "\nSensor CO2 pemanasan 3 menit dulu sebelum status dinilai.";
-#endif
   kirimPenting(info);
 }
 
@@ -697,49 +679,25 @@ void loop() {
   jagaWiFi();
   cobaKirimUlang();
 
-#if PAKAI_MHZ19
-  // Selama pemanasan angka MH-Z19B belum bisa dipercaya, jadi status belum dinilai.
-  // Ditandai selesai sekali saja, karena millis() kembali ke 0 setelah 49,7 hari
-  // dan pemanasan tidak boleh terulang saat alat masih menyala.
-  static bool pemanasanSelesai = false;
-  if (!pemanasanSelesai && millis() >= PEMANASAN_CO2) pemanasanSelesai = true;
-  if (!pemanasanSelesai) {
-    unsigned long sisa = (PEMANASAN_CO2 - millis()) / 1000;
-    char baris2[17];
-    snprintf(baris2, sizeof(baris2), "sisa %lu:%02lu", sisa / 60, sisa % 60);
-    layarKhusus("Pemanasan CO2", baris2);
-    setLED(-1);
-    Serial.printf("Sensor CO2 pemanasan, sisa %lu detik\r\n", sisa);
-    return;
-  }
-#endif
-
   TempAndHumidity dalam = dhtDalam.getTempAndHumidity();
   TempAndHumidity luar = dhtLuar.getTempAndHumidity();
-  float ppm = bacaCO2();
-  bool gagalDalam = isnan(dalam.humidity);
-  bool gagalLuar = isnan(luar.humidity);
-  bool gagalCO2 = ppm < 0;
+  bool gagalDalam = isnan(dalam.humidity) || isnan(dalam.temperature);
+  bool gagalLuar = isnan(luar.humidity) || isnan(luar.temperature);
 
-  if (gagalDalam || gagalCO2) {
-    // Fuzzy butuh kelembapan dalam dan CO2, tanpa itu status tidak bisa dihitung.
+  if (gagalDalam) {
+    // Fuzzy butuh kelembapan dan suhu dalam, tanpa itu status tidak bisa dihitung.
     // Gagal sesekali wajar pada sensor asli, jadi baru ditampilkan setelah 3 kali
     // berturut-turut dan dilaporkan ke bot setelah 1 menit.
     gagalBeruntun++;
-    Serial.printf("Gagal membaca sensor (ke-%d berturut-turut):", gagalBeruntun);
-    if (gagalDalam) Serial.printf(" DHT dalam (%s)", dhtDalam.getStatusString());
-    if (gagalCO2) Serial.print(" CO2");
-    Serial.println();
+    Serial.printf("Gagal membaca sensor (ke-%d berturut-turut): DHT dalam (%s)\r\n",
+                  gagalBeruntun, dhtDalam.getStatusString());
     if (gagalBeruntun >= GAGAL_TAMPIL_LCD) {
-      char baris2[17];
-      snprintf(baris2, sizeof(baris2), "%s%s", gagalDalam ? "DLM " : "", gagalCO2 ? "CO2" : "");
-      layarKhusus("Sensor gagal:", baris2);
+      layarKhusus("Sensor gagal:", "DHT22 dalam");
       setLED(-1);           // status tidak diketahui, semua LED mati
       stTerakhir = -1;      // buzzer ikut mati
     }
     if (gagalBeruntun == GAGAL_LAPOR_BOT) {
-      String nama = gagalDalam && gagalCO2 ? "DHT22 dalam dan sensor CO2" : gagalDalam ? "DHT22 dalam" : "sensor CO2";
-      kirimPenting(String("[SENSOR GAGAL] ") + NAMA_RUANG + "\n" + nama +
+      kirimPenting(String("[SENSOR GAGAL] ") + NAMA_RUANG + "\nDHT22 dalam" +
                    " tidak terbaca selama 1 menit, status ruangan tidak bisa dinilai.\n"
                    "Saran: periksa kabel dan daya sensor.");
       sensorGagalDilaporkan = true;
@@ -767,14 +725,14 @@ void loop() {
                   dhtLuar.getStatusString());
   }
 
-  float nilai = hitungFuzzy(rh, ppm);
+  float nilai = hitungFuzzy(rh, suhu);
   int st = statusHisteresis(nilai, statusTerakhir);
 
-  simpanRiwayat(rh, ppm);
-  float lajuRH = kemiringan(riwayatRH);    // % per menit
-  float lajuCO2 = kemiringan(riwayatCO2);  // ppm per menit
-  float rhNanti = rh, ppmNanti = ppm;
-  int hasilPrediksi = (st != 2) ? menitKeBahaya(rh, ppm, lajuRH, lajuCO2, rhNanti, ppmNanti) : -1;
+  simpanRiwayat(rh, suhu);
+  float lajuRH = kemiringan(riwayatRH);      // % per menit
+  float lajuSuhu = kemiringan(riwayatSuhu);  // C per menit
+  float rhNanti = rh, suhuNanti = suhu;
+  int hasilPrediksi = (st != 2) ? menitKeBahaya(rh, suhu, lajuRH, lajuSuhu, rhNanti, suhuNanti) : -1;
   // Di awal tren, data 1 menit terakhir masih bercampur data sebelum tren, jadi laju
   // terhitung terlalu kecil dan perkiraan terlalu lama. Prediksi baru dipakai setelah
   // bertahan PREDIKSI_STABIL, saat seluruh data regresi sudah berisi tren.
@@ -783,54 +741,49 @@ void loop() {
   int prediksi = (hasilPrediksi > 0 && millis() - waktuPrediksiMulai >= PREDIKSI_STABIL) ? hasilPrediksi : -1;
 
   setLED(st);
-  Serial.printf("RH %.1f%% T %.1fC | Luar %.1f%% %.1fC | CO2 %.0f | fuzzy %.1f %s | laju RH %.2f/mnt CO2 %.1f/mnt | prediksi %d mnt\r\n",
-                rh, suhu, rhLuar, suhuLuar, ppm, nilai, NAMA_STATUS[st],
-                fabsf(lajuRH) < 0.005f ? 0.0f : lajuRH,    // supaya tidak tampil "-0.00"
-                fabsf(lajuCO2) < 0.05f ? 0.0f : lajuCO2, hasilPrediksi);
+  Serial.printf("RH %.1f%% T %.1fC | Luar %.1f%% %.1fC | fuzzy %.1f %s | laju RH %.2f/mnt suhu %.2f/mnt | prediksi %d mnt\r\n",
+                rh, suhu, rhLuar, suhuLuar, nilai, NAMA_STATUS[st],
+                fabsf(lajuRH) < 0.005f ? 0.0f : lajuRH,      // supaya tidak tampil "-0.00"
+                fabsf(lajuSuhu) < 0.005f ? 0.0f : lajuSuhu, hasilPrediksi);
 
-  int masalahRH;
-  bool masalahCO2;
-  cariPenyebab(st, rh, ppm, masalahRH, masalahCO2);
-  int nomorSaran = pilihSaran(masalahRH, masalahCO2, kelembapanAbsolut(suhu, rh),
+  int masalahRH, masalahSuhu;
+  cariPenyebab(st, rh, suhu, masalahRH, masalahSuhu);
+  int nomorSaran = pilihSaran(masalahRH, masalahSuhu, kelembapanAbsolut(suhu, rh),
                               kelembapanAbsolut(suhuLuar, rhLuar));
-  susunHalaman(st, rh, ppm, masalahRH, masalahCO2, nomorSaran, prediksi, isnan(rhLuar));
+  susunHalaman(st, rh, suhu, masalahRH, masalahSuhu, nomorSaran, prediksi, isnan(rhLuar));
 
   // 1) Status berubah
   if (st != statusTerakhir) {
     if (statusTerakhir != -1 || st != 0) {
       const char* judul = (st == 2) ? "BAHAYA" : (st == 1) ? "WASPADA" : "PULIH";
-      kirimPenting(buatPesan(judul, st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
-                             masalahRH, masalahCO2, true, ""));
+      kirimPenting(buatPesan(judul, st, nilai, rh, suhu, rhLuar, suhuLuar,
+                             masalahRH, masalahSuhu, true, ""));
     }
     if (st == 2) waktuKirimBahaya = millis();
     statusTerakhir = st;
   }
   // 2) Masih BAHAYA, ingatkan ulang
   else if (st == 2 && millis() - waktuKirimBahaya >= ULANG_BAHAYA) {
-    kirimPenting(buatPesan("BAHAYA MASIH BERLANGSUNG", st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
-                           masalahRH, masalahCO2, true, ""));
+    kirimPenting(buatPesan("BAHAYA MASIH BERLANGSUNG", st, nilai, rh, suhu, rhLuar, suhuLuar,
+                           masalahRH, masalahSuhu, true, ""));
     waktuKirimBahaya = millis();
   }
 
   // 3) Prediksi akan masuk BAHAYA
   if (prediksi > 0 && (waktuKirimPrediksi == 0 || millis() - waktuKirimPrediksi >= JEDA_PREDIKSI)) {
-    int nantiRH;
-    bool nantiCO2;
-    cariPenyebab(2, rhNanti, ppmNanti, nantiRH, nantiCO2);
+    int nantiRH, nantiSuhu;
+    cariPenyebab(2, rhNanti, suhuNanti, nantiRH, nantiSuhu);
     // Pemicu = faktor yang sedang bergerak ke arah penyebab BAHAYA
-    bool trenLembap = lajuRH > 0.01f && nantiRH == RH_LEMBAP;
-    bool trenKering = lajuRH < -0.01f && nantiRH == RH_KERING;
-    bool trenCO2 = lajuCO2 > 0.01f && nantiCO2;
-    const char* pemicu = "tren sekarang";
-    if (trenLembap && trenCO2) pemicu = "kenaikan kelembapan dan CO2";
-    else if (trenKering && trenCO2) pemicu = "penurunan kelembapan dan kenaikan CO2";
-    else if (trenLembap) pemicu = "kenaikan kelembapan";
-    else if (trenKering) pemicu = "penurunan kelembapan";
-    else if (trenCO2) pemicu = "kenaikan CO2";
+    String trenRH = (lajuRH > 0.01f && nantiRH == RH_LEMBAP) ? "kenaikan kelembapan"
+                  : (lajuRH < -0.01f && nantiRH == RH_KERING) ? "penurunan kelembapan" : "";
+    String trenSuhu = (lajuSuhu > 0.01f && nantiSuhu == SUHU_PANAS) ? "kenaikan suhu"
+                    : (lajuSuhu < -0.01f && nantiSuhu == SUHU_DINGIN) ? "penurunan suhu" : "";
+    String pemicu = (trenRH.length() && trenSuhu.length()) ? trenRH + " dan " + trenSuhu
+                  : trenRH.length() ? trenRH : trenSuhu.length() ? trenSuhu : String("tren sekarang");
     String info = "Prediksi: masuk zona BAHAYA dalam sekitar " + String((float)prediksi, 0) +
                   " menit jika " + pemicu + " berlanjut";
-    kirimTelegram(buatPesan("PERINGATAN DINI", st, nilai, rh, suhu, ppm, rhLuar, suhuLuar,
-                            nantiRH, nantiCO2, false, info));
+    kirimTelegram(buatPesan("PERINGATAN DINI", st, nilai, rh, suhu, rhLuar, suhuLuar,
+                            nantiRH, nantiSuhu, false, info));
     waktuKirimPrediksi = millis();
   }
 
