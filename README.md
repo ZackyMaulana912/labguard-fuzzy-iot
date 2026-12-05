@@ -18,6 +18,14 @@ Perkiraan bentuk alat jadi: kotak ABS sekitar 200 x 120 x 75 mm. LCD, 3 LED, tom
 
 ![Ukuran kotak dan letak lubang](gambar/casing_ukuran.png)
 
+Sensor DHT22 luar dipasang di dinding koridor, tinggi sekitar 1,5 m, di dalam kotak kecil sekitar 85 x 85 x 50 mm. Bagian atas kotak tertutup supaya hujan tidak masuk, dan lubangnya hanya di bagian bawah supaya udara koridor tetap mengalir. Sensor juga harus terlindung dari sinar matahari, karena suhu luar dipakai untuk menghitung kelembapan absolut.
+
+![Pelindung DHT22 luar](gambar/pelindung_sensor_luar.png)
+
+Kabel sensor luar keluar dari sisi kiri kotak alat, menyusur dinding, lalu lewat sela atas pintu di pojok dekat engsel (bagian yang paling sedikit bergerak) dengan kabel telepon pipih. Kalau sela pintunya terlalu rapat, kabel dilewatkan lewat lubang kecil di dinding triplek sebagai cadangan.
+
+![Jalur kabel sensor luar](gambar/jalur_kabel_luar.png)
+
 ## Isi folder
 
 | File | Dibuka di | Fungsi |
@@ -34,7 +42,7 @@ Perkiraan bentuk alat jadi: kotak ABS sekitar 200 x 120 x 75 mm. LCD, 3 LED, tom
 | `python/output/` | | Grafik fungsi keanggotaan, permukaan fuzzy, tabel uji |
 | `tools/cek_fuzzy.py` | Terminal | Memastikan fuzzy di ESP32 sama dengan versi Python |
 | `tools/gambar_rangkaian.py` | Terminal | Membuat ulang `gambar/rangkaian_wokwi.png` dari `wokwi/diagram.json` |
-| `gambar/` | | Gambar rangkaian prototipe dan perkiraan bentuk kotak alat |
+| `gambar/` | | Gambar rangkaian prototipe, perkiraan bentuk kotak alat, pelindung sensor luar, dan jalur kabelnya |
 
 ## Yang perlu di-download
 
