@@ -14,6 +14,9 @@
 #include <LiquidCrystal_I2C.h>
 #include "DHTesp.h"
 #include <math.h>
+#include <esp_task_wdt.h>
+#include <esp_system.h>
+#include <esp_idf_version.h>
 
 // ================= PENGATURAN =================
 const char* WIFI_SSID = "Wokwi-GUEST";   // ganti dengan WiFi asli saat pakai hardware
@@ -39,6 +42,7 @@ const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering 
 const unsigned long PEMANASAN_CO2   = 180000;   // MH-Z19B butuh pemanasan 3 menit
 const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipakai selama 1 menit
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
+const unsigned long WAKTU_WATCHDOG  = 60000;    // ESP32 restart sendiri jika program macet 1 menit
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
 const int   GAGAL_TAMPIL_LCD = 3;    // gagal baca 3 kali berturut-turut (6 detik) baru tampil di LCD
 const int   GAGAL_LAPOR_BOT  = 30;   // gagal baca 30 kali berturut-turut (1 menit) dilaporkan ke bot
@@ -47,7 +51,7 @@ const float JARAK_HISTERESIS = 3.0;  // status turun hanya jika nilai 3 poin di 
 // ==============================================
 
 DHTesp dhtDalam, dhtLuar;
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+LiquidCrystal_I2C* lcd = nullptr;   // alamat I2C dicari saat menyala (0x27 atau 0x3F)
 
 // Hasil kirim: TERKIRIM, COBA_LAGI (gangguan jaringan, layak diulang), atau
 // GAGAL_TETAP (misalnya token belum diisi atau salah, percuma diulang).
@@ -291,8 +295,9 @@ HasilKirim kirimTelegram(const String& pesan) {
     return COBA_LAGI;
   }
   // Mengirim bisa makan waktu beberapa detik. Buzzer dimatikan dulu supaya tidak
-  // berbunyi terus tanpa putus.
+  // berbunyi terus tanpa putus, dan watchdog direset supaya ESP32 tidak restart.
   matikanBuzzer();
+  esp_task_wdt_reset();
   WiFiClientSecure klien;
   klien.setInsecure();
   klien.setHandshakeTimeout(10);   // detik. Bawaannya 120 detik, terlalu lama saat internet putus-putus
@@ -310,7 +315,7 @@ HasilKirim kirimTelegram(const String& pesan) {
   return GAGAL_TETAP;                                             // misalnya 401: token salah
 }
 
-// Pesan penting (status berubah, pengingat BAHAYA, sensor gagal) yang
+// Pesan penting (status berubah, pengingat BAHAYA, sensor gagal, sistem menyala) yang
 // gagal karena jaringan disimpan dan dicoba ulang: 30 detik, lalu jedanya dilipatgandakan
 // sampai paling lama 5 menit. Hanya pesan terakhir yang disimpan, karena isinya kondisi
 // terbaru ruangan.
@@ -424,8 +429,53 @@ void aturBuzzer(int st) {
 
 // Tulis dua baris LCD, sisa baris diisi spasi supaya teks lama terhapus
 void tulisLCD(const char* baris1, const char* baris2) {
-  lcd.setCursor(0, 0); lcd.print(baris1); for (int i = strlen(baris1); i < 16; i++) lcd.print(' ');
-  lcd.setCursor(0, 1); lcd.print(baris2); for (int i = strlen(baris2); i < 16; i++) lcd.print(' ');
+  lcd->setCursor(0, 0); lcd->print(baris1); for (int i = strlen(baris1); i < 16; i++) lcd->print(' ');
+  lcd->setCursor(0, 1); lcd->print(baris2); for (int i = strlen(baris2); i < 16; i++) lcd->print(' ');
+}
+
+// Modul I2C LCD memakai alamat 0x20 sampai 0x27 (PCF8574) atau 0x38 sampai 0x3F
+// (PCF8574A), tergantung pabrik. Dicari otomatis supaya LCD tidak kosong.
+uint8_t cariAlamatLCD() {
+  Wire.begin();
+  const uint8_t kandidat[] = {0x27, 0x3F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+                              0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E};
+  for (uint8_t a : kandidat) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("LCD ditemukan di alamat 0x%02X\r\n", a);
+      return a;
+    }
+  }
+  Serial.println("LCD tidak ditemukan, periksa kabel SDA (GPIO21), SCL (GPIO22), dan daya LCD");
+  return 0x27;
+}
+
+const char* alasanMenyala() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "listrik baru dinyalakan";
+    case ESP_RST_EXT:      return "tombol reset ditekan";
+    case ESP_RST_SW:       return "restart oleh program";
+    case ESP_RST_PANIC:    return "program mengalami error";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "watchdog, program sempat macet";
+    case ESP_RST_BROWNOUT: return "tegangan listrik turun, periksa adaptor";
+    default:               return "tidak diketahui";
+  }
+}
+
+// Watchdog: ESP32 restart sendiri jika loop() macet lebih dari WAKTU_WATCHDOG
+void aktifkanWatchdog() {
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = WAKTU_WATCHDOG;
+  cfg.idle_core_mask = 1 << 0;   // tetap mengawasi tugas idle core 0, sama seperti bawaan
+  cfg.trigger_panic = true;
+  esp_task_wdt_reconfigure(&cfg);
+#else
+  esp_task_wdt_init(WAKTU_WATCHDOG / 1000, true);
+#endif
+  enableLoopWDT();
 }
 
 // WiFi biasanya menyambung ulang sendiri. Jika tetap putus lebih dari
@@ -477,15 +527,25 @@ void setup() {
   dhtDalam.setup(PIN_DHT_DALAM, DHTesp::DHT22);
   dhtLuar.setup(PIN_DHT_LUAR, DHTesp::DHT22);
 
-  lcd.init();
-  lcd.backlight();
+  lcd = new LiquidCrystal_I2C(cariAlamatLCD(), 16, 2);
+  lcd->init();
+  lcd->backlight();
   tulisLCD("Menghubungkan", "WiFi...");
+
+  aktifkanWatchdog();
 
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long mulai = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - mulai < 15000) delay(250);
   Serial.println(WiFi.status() == WL_CONNECTED ? "WiFi terhubung" : "WiFi gagal, lanjut tanpa bot (dicoba lagi nanti)");
-  lcd.clear();
+  lcd->clear();
+
+  String info = String("[MENYALA] ") + NAMA_RUANG + "\nSistem mulai memantau. Penyebab menyala: " +
+                alasanMenyala() + ".";
+#if PAKAI_MHZ19
+  info += "\nSensor CO2 pemanasan 3 menit dulu sebelum status dinilai.";
+#endif
+  kirimPenting(info);
 }
 
 void loop() {
