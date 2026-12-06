@@ -343,7 +343,7 @@ const Saran DAFTAR_SARAN[] = {
   /* 1 */ {"Nyalakan AC mode dry.", "Nyalakan AC", "mode dry"},
   /* 2 */ {"Naikkan suhu AC dan matikan mode dry.", "Naikkan suhu AC", "matikan mode dry"},
   /* 3 */ {"Buka pintu sebentar, udara luar lebih kering. Atau nyalakan AC mode dry.", "Buka pintu atau", "AC mode dry"},
-  /* 4 */ {"Tahan pintu tertutup, udara luar lebih lembap. Nyalakan AC mode dry.", "Tutup pintu dan", "AC mode dry"},
+  /* 4 */ {"Tahan pintu tertutup, udara luar tidak lebih kering. Nyalakan AC mode dry.", "Tutup pintu dan", "AC mode dry"},
   /* 5 */ {"Buka pintu sebentar, udara luar lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Buka pintu dan", "naikkan suhu AC"},
   /* 6 */ {"Tahan pintu tertutup, udara luar tidak lebih lembap. Naikkan suhu AC dan matikan mode dry.", "Tutup pintu dan", "naikkan suhu AC"},
   /* 7 */ {"Pastikan AC menyala, turunkan suhu AC, dan tutup pintu supaya udara dingin tidak keluar.", "Turunkan suhu AC", "dan tutup pintu"},
@@ -371,8 +371,10 @@ int pilihSaran(int masalahRH, int masalahSuhu, float ahDalam, float ahLuar) {
   if (panas) return 7;
   if (dingin) return 8;
   // Kelembapan saja: bandingkan dengan udara luar. Sensor luar gagal: jangan menebak.
+  // Selisih di bawah 1 g/m3 dianggap sama saja, membuka pintu tidak membantu.
+  bool luarLebihKering = ahLuar < ahDalam - 1.0f;
   bool luarLebihLembap = ahLuar > ahDalam + 1.0f;
-  if (lembap) return isnan(ahLuar) ? 1 : luarLebihLembap ? 4 : 3;
+  if (lembap) return isnan(ahLuar) ? 1 : luarLebihKering ? 3 : 4;
   return isnan(ahLuar) ? 2 : luarLebihLembap ? 5 : 6;
 }
 
@@ -392,9 +394,9 @@ String buatPesan(const char* judul, int st, float nilai, float rh, float suhu,
   float ahLuar = kelembapanAbsolut(suhuLuar, rhLuar);
   String p = String("[") + judul + "] " + NAMA_RUANG + "\n";
   p += "Status: " + String(NAMA_STATUS[st]) + " (nilai " + String(nilai, 0) + ")\n";
-  p += "Dalam: " + String(rh, 0) + "% , " + String(suhu, 1) + " C\n";
+  p += "Dalam: " + String(rh, 0) + "%, " + String(suhu, 1) + " C\n";
   if (isnan(rhLuar)) p += "Luar : tidak terbaca\n";
-  else p += "Luar : " + String(rhLuar, 0) + "% , " + String(suhuLuar, 1) + " C\n";
+  else p += "Luar : " + String(rhLuar, 0) + "%, " + String(suhuLuar, 1) + " C\n";
   if (tulisPenyebab) {
     bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
     bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;

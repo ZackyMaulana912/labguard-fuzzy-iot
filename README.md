@@ -76,7 +76,7 @@ Letak komponen di rangkaian: tombol, LED, dan buzzer di kiri ESP32; LCD di kanan
 
 - Klik DHT22 kanan bawah yang lebih dekat ke ESP32 (dalam ruang) untuk mengatur kelembapan dan suhu. Contoh: kelembapan 80% (Bahaya), kelembapan 30% (udara terlalu kering, Waspada), suhu 31 C (terlalu panas, Waspada), atau kelembapan 70% dengan suhu 31 C (panas dan lembap, Bahaya).
 - DHT22 paling kanan adalah sensor luar. Ubah kelembapannya untuk melihat saran di LCD dan pesan bot berubah. Kalau sensor luar gagal dibaca, sistem tetap jalan: data luar terakhir dipakai sampai 1 menit, setelah itu LCD menambah halaman "Sensor luar tidak terbaca" dan saran ditulis tanpa membandingkan udara luar.
-- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%, atau naikkan suhu pelan-pelan dari 25 C ke 30 C dengan kelembapan 62%. Setelah tren bertahan 1 menit, LCD menambah halaman "Awas! BAHAYA dalam ~X menit".
+- Untuk memicu prediksi, naikkan kelembapan pelan-pelan (misalnya 1% tiap beberapa detik) dari 60% ke 70%, atau dengan kelembapan 62% naikkan suhu bertahap dari 25 C ke 27 C (misalnya 0,5 C tiap beberapa detik), lalu biarkan. Jangan sampai 28 C, karena di situ status sudah langsung Bahaya. Sekitar 1 menit setelah mulai, LCD menambah halaman "Awas! BAHAYA dalam ~X menit". Kalau nilainya dilompatkan sekaligus, tidak ada tren yang bisa dihitung dan prediksi tidak muncul.
 - Klik tombol biru sebentar untuk langsung pindah halaman LCD. Tahan 5 detik untuk restart (LCD menghitung mundur, lepas sebelum 5 detik untuk batal).
 - Isi pesan bot selalu muncul di Serial Monitor walau token belum diisi.
 
@@ -140,15 +140,15 @@ Status akhir: di bawah 35 Aman, 35 sampai 64 Waspada, 65 ke atas Bahaya.
 
 Metode: Mamdani, AND memakai min, agregasi memakai max, defuzzifikasi centroid (dihitung tiap 0,5 dengan aturan trapesium, selisihnya dengan scikit-fuzzy paling besar 0,01).
 
-Batas nyaman mengikuti Permenkes 48/2016 tentang Standar K3 Perkantoran: suhu 23 sampai 26 C dan kelembapan 40 sampai 60%. Dengan suhu 25 C, status Aman ada di kelembapan 39,1 sampai 56,6%, dan Bahaya mulai dari 73,4%. Dengan kelembapan 50%, status Aman ada di suhu 21,2 sampai 27,8 C. Ruangan panas (di atas sekitar 28 C) menjadi Bahaya kalau udaranya juga terlalu lembap atau terlalu kering.
+Batas nyaman mengikuti Permenkes 48/2016 tentang Standar K3 Perkantoran: suhu 23 sampai 26 C dan kelembapan 40 sampai 60%. Dengan suhu 25 C, status Aman ada di kelembapan 39,1 sampai 56,6%, dan Bahaya mulai dari 73,4%. Dengan kelembapan 50%, status Aman ada di suhu 21,2 sampai 27,8 C. Ruangan panas menjadi Bahaya kalau udaranya juga terlalu lembap atau terlalu kering: pada suhu 29 C ke atas, Bahaya di kelembapan di bawah 41% atau di atas 55,4%.
 
 Nilai sensor di luar rentang (kelembapan di bawah 0 atau di atas 100, suhu di bawah 10 atau di atas 40 C) dibatasi dulu ke rentang di atas. DHT22 bisa membaca -40 sampai 80 C, dan tanpa pembatasan ini penyebab status tidak terbaca.
 
-Histeresis: status naik langsung, tetapi baru turun kalau nilai sudah 3 poin di bawah batas (di bawah 32 untuk kembali Aman, di bawah 62 untuk turun dari Bahaya). Tanpa ini, nilai sensor yang bergoyang sedikit di sekitar batas membuat status bolak-balik dan bot mengirim pesan terus. Pada uji derau acak selama 1 jam, jumlah pesan turun dari 861 menjadi 1.
+Histeresis: status naik langsung, tetapi baru turun kalau nilai sudah 3 poin di bawah batas (di bawah 32 untuk kembali Aman, di bawah 62 untuk turun dari Bahaya). Tanpa ini, nilai sensor yang bergoyang sedikit di sekitar batas membuat status bolak-balik dan bot mengirim pesan terus. Pada uji derau acak selama 1 jam, jumlah pesan turun dari 922 menjadi 1.
 
 Penyebab dan saran di pesan bot diambil dari aturan fuzzy yang membuat status Waspada atau Bahaya (udara kering atau lembap, dan/atau suhu dingin atau panas), jadi selalu sejalan dengan status.
 
-Saran untuk masalah suhu selalu lewat AC dengan pintu tertutup. Perbandingan dengan udara luar hanya dipakai kalau masalahnya kelembapan saja.
+Saran untuk masalah suhu selalu lewat AC dengan pintu tertutup. Perbandingan dengan udara luar hanya dipakai kalau masalahnya kelembapan saja, memakai kelembapan absolut (gram uap air per m3). Pintu disarankan dibuka hanya kalau udara luar jelas lebih membantu (selisih lebih dari 1 g/m3); kalau selisihnya kecil, pintu tetap ditutup.
 
 ## Tampilan LCD
 
