@@ -8,7 +8,7 @@ Sistem membaca kelembapan dan suhu di lab komputer, menilai kondisi ruangan deng
 
 ## Gambaran prototipe
 
-Rangkaian prototipe di Wokwi. Gambar ini dibuat otomatis dari `wokwi/diagram.json` (bukan tangkapan layar), jadi letak komponen dan jalur kabelnya sama dengan di Wokwi. Warna kabel di Wokwi: hitam GND, merah 3,3V, oranye 5V. Di alat asli, LCD disambung lewat level shifter (pengubah tegangan 3,3V ke 5V), yang tidak ada di Wokwi.
+Rangkaian prototipe di Wokwi. Gambar ini dibuat otomatis dari `wokwi/diagram.json` (bukan tangkapan layar), jadi letak komponen dan jalur kabelnya sama dengan di Wokwi. Warna kabel di Wokwi: hitam GND, merah 3,3V, oranye 5V. Di alat asli ada tiga tambahan yang tidak ada di Wokwi: LCD disambung lewat level shifter (pengubah tegangan 3,3V ke 5V), buzzer disambung lewat resistor 220 ohm, dan kabel data DHT22 luar juga lewat resistor 220 ohm. Kedua resistor itu pengaman supaya pin ESP32 tidak kelebihan arus atau kemasukan listrik statis dari kabel panjang.
 
 ![Rangkaian prototipe dari Wokwi](gambar/rangkaian_wokwi.png)
 
@@ -190,7 +190,7 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 | LCD 16x2 + modul I2C | 1 | Alamat I2C (0x27 atau 0x3F) dicari otomatis. Modul I2C yang diberi 5V biasanya menarik jalur SDA/SCL ke 5V, padahal pin ESP32 bekerja di 3,3V. Pakai pengubah level (level shifter) atau pastikan pull-up modul ke 3,3V |
 | LED hijau, kuning, merah + resistor 220 ohm | 3 | |
 | Tombol tekan (push button) | 1 | Satu kaki ke GPIO32, kaki seberangnya ke GND. Tidak perlu resistor, kode memakai pull-up bawaan ESP32 |
-| Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz |
+| Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz. Pasang lewat resistor 220 ohm: buzzer pasif jenis kumparan (sekitar 16 ohm) menarik arus melebihi batas pin ESP32 kalau disambung langsung |
 | Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
 | Breadboard dan kabel jumper | | Untuk uji coba saja. Sambungan breadboard lama-lama kendor, membuat sensor sering gagal baca atau ESP32 restart |
 | PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke header female supaya mudah diganti, jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar lewat terminal sekrup. Tanpa solder: pakai papan terminal (terminal shield) untuk ESP32. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
