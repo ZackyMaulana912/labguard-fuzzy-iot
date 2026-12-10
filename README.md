@@ -12,13 +12,13 @@ Rangkaian prototipe di Wokwi. Gambar ini dibuat otomatis dari `wokwi/diagram.jso
 
 ![Rangkaian prototipe dari Wokwi](gambar/rangkaian_wokwi.png)
 
-Perkiraan bentuk alat jadi: kotak ABS sekitar 200 x 120 x 75 mm. LCD, 3 LED, tombol, dan lubang buzzer ada di tutup depan. Di sisi kiri ada lubang USB, lubang reset, kabel sensor luar, dan ventilasi. DHT22 dalam menempel di luar dinding kanan bagian bawah, jauh dari udara hangat ESP32. Gambar ini perkiraan, bukan foto alat.
+Perkiraan bentuk alat jadi: kotak ABS X7, 215 x 145 x 85 mm. LCD, 3 LED, tombol, dan lubang buzzer ada di tutup depan. Di sisi kiri ada lubang USB, lubang reset, kabel sensor luar, dan ventilasi. DHT22 dalam menempel di luar dinding kanan bagian bawah, jauh dari udara hangat ESP32. Gambar ini perkiraan, bukan foto alat.
 
 ![Perkiraan tampilan alat jadi](gambar/casing_tampilan.png)
 
 ![Ukuran kotak dan letak lubang](gambar/casing_ukuran.png)
 
-Sensor DHT22 luar dipasang di dinding koridor, tinggi sekitar 1,5 m, di dalam kotak kecil sekitar 85 x 85 x 50 mm. Bagian atas kotak tertutup supaya hujan tidak masuk, dan lubangnya hanya di bagian bawah supaya udara koridor tetap mengalir. Sensor juga harus terlindung dari sinar matahari, karena suhu luar dipakai untuk menghitung kelembapan absolut.
+Sensor DHT22 luar dipasang di dinding koridor, tinggi sekitar 1,5 m, di dalam kotak kecil putih sekitar 80 x 80 x 60 mm. Bagian atas kotak tertutup supaya hujan tidak masuk, dan lubangnya hanya di bagian bawah supaya udara koridor tetap mengalir. Sensor juga harus terlindung dari sinar matahari, karena suhu luar dipakai untuk menghitung kelembapan absolut.
 
 ![Pelindung DHT22 luar](gambar/pelindung_sensor_luar.png)
 
@@ -193,7 +193,7 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 | Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz. Pasang lewat resistor 220 ohm: buzzer pasif jenis kumparan (sekitar 16 ohm) menarik arus melebihi batas pin ESP32 kalau disambung langsung |
 | Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
 | Breadboard dan kabel jumper | | Untuk uji coba saja. Sambungan breadboard lama-lama kendor, membuat sensor sering gagal baca atau ESP32 restart |
-| PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke header female supaya mudah diganti, jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar lewat terminal sekrup. Tanpa solder: pakai papan terminal (terminal shield) untuk ESP32. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
+| PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke papan terminal (terminal shield) atau ke header female yang disolder di PCB, supaya mudah diganti. Jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar lewat terminal sekrup. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
 | Kotak (box project) berlubang ventilasi | 1 | DHT22 dalam dipasang di luar dinding kotak, jauh dari ESP32 dan LCD yang hangat, supaya yang diukur udara ruangan |
 
 Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, LED hijau 25, kuning 26, merah 27, buzzer 13, tombol 32, LCD SDA 21 dan SCL 22. Semua GND disatukan.
