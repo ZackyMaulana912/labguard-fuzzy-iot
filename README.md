@@ -198,7 +198,7 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 
 Sambungan pin: DHT22 dalam GPIO15, DHT22 luar GPIO19, LED hijau 25, kuning 26, merah 27, buzzer 13, tombol 32, LCD SDA 21 dan SCL 22. Semua GND disatukan.
 
-Kabel DHT22 luar: kabel panjang membuat sinyal melemah. Pakai kabel sependek mungkin. Kalau perlu kabel panjang, DHT22 boleh diberi daya 5V asalkan resistor pull-up pin data tetap ke 3,3V (bukan ke 5V), supaya pin ESP32 tidak kemasukan 5V. Uji dulu dengan panjang kabel yang akan dipasang: Serial Monitor tidak boleh sering menulis "Sensor luar gagal dibaca".
+Kabel DHT22 luar: kabel panjang membuat sinyal melemah. Pakai kabel sependek mungkin. Modul DHT22 berpapan kecil diberi daya 3,3V, **jangan 5V**: resistor pull-up di papannya tersambung ke kaki +, jadi kalau + diberi 5V, kaki data ikut 5V dan masuk ke pin ESP32 yang hanya tahan 3,3V. Pasang resistor 220 ohm di kabel data, di ujung dekat ESP32. Uji dulu dengan panjang kabel yang akan dipasang: Serial Monitor tidak boleh sering menulis "Sensor luar gagal dibaca".
 
 Suhu DHT22 dalam ikut naik kalau sensor menempel pada kotak yang hangat (ESP32 dan regulator di dalamnya). Pasang sensor di luar dinding kotak, jangan di depan hembusan AC, dan jangan terkena sinar matahari langsung. Bandingkan dengan termometer biasa saat alat pertama dipasang.
 
