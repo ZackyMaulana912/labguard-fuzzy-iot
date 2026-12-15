@@ -4,7 +4,7 @@
   Board  : ESP32 DevKit (modul ESP32-WROOM-32)
   Sensor : DHT22 dalam (kelembapan dan suhu untuk fuzzy),
            DHT22 luar di koridor (hanya untuk saran)
-  Output : LED status, buzzer, LCD 16x2 I2C, bot Telegram
+  Output : LED status, LCD 16x2 I2C, bot Telegram, buzzer (kode bip saat ada gangguan alat)
 */
 
 #include <WiFi.h>
@@ -49,6 +49,8 @@ const unsigned long WAKTU_WATCHDOG  = 60000;    // ESP32 restart sendiri jika pr
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
 const unsigned long GANTI_HALAMAN = 3000;     // LCD berganti halaman tiap 3 detik
 const unsigned long TAHAN_RESTART = 5000;     // tombol ditahan 5 detik untuk restart
+const unsigned long ULANG_KODE_BIP = 5000;    // kode bip diulang tiap 5 detik selama gangguan belum selesai
+const unsigned long WIFI_PUTUS_BIP = 10000;   // WiFi putus sebentar diabaikan, baru berbunyi setelah 10 detik
 const int   GAGAL_TAMPIL_LCD = 3;    // gagal baca 3 kali berturut-turut (6 detik) baru tampil di LCD
 const int   GAGAL_LAPOR_BOT  = 30;   // gagal baca 30 kali berturut-turut (1 menit) dilaporkan ke bot
 const int   MENIT_PREDIKSI = 30;     // prediksi dilaporkan jika BAHAYA dalam 30 menit atau kurang
@@ -421,19 +423,22 @@ void setLED(int st) {
   digitalWrite(PIN_LED_MERAH, st == 2);
 }
 
-void aturBuzzer(int st) {
-  // BAHAYA: bunyi putus-putus 0,5 detik
-  static unsigned long terakhir = 0;
-  if (st != 2) {
-    matikanBuzzer();
-    return;
-  }
-  if (millis() - terakhir >= 500) {
-    terakhir = millis();
-    buzzerNyala = !buzzerNyala;
-    if (buzzerNyala) tone(PIN_BUZZER, 1000);
-    else noTone(PIN_BUZZER);
-  }
+// Buzzer hanya untuk gangguan alat, bukan untuk status ruangan (BAHAYA lewat LED, LCD, dan bot).
+// Jumlah bip = kode gangguan, misalnya 3 bip = WiFi putus. Diulang tiap ULANG_KODE_BIP.
+void aturBuzzer(int kode) {
+  static int kodeTerakhir = 0;
+  static unsigned long mulai = 0, panggilTerakhir = 0;
+  unsigned long sekarang = millis();
+  // Kode baru, atau program sempat tertahan (misalnya mengirim pesan): hitungan bip diulang
+  // dari awal supaya jumlahnya tidak salah dengar.
+  if (kode != kodeTerakhir || sekarang - panggilTerakhir > 300 || sekarang - mulai >= ULANG_KODE_BIP) mulai = sekarang;
+  kodeTerakhir = kode;
+  panggilTerakhir = sekarang;
+
+  unsigned long lama = sekarang - mulai;
+  bool bunyi = lama < kode * 400UL && lama % 400 < 200;   // bunyi 0,2 detik, diam 0,2 detik
+  if (!bunyi) matikanBuzzer();
+  else if (!buzzerNyala) { tone(PIN_BUZZER, 1000); buzzerNyala = true; }
 }
 
 // Tulis dua baris LCD, sisa baris diisi spasi supaya teks lama terhapus
@@ -503,8 +508,8 @@ void jagaWiFi() {
 
 // ---------- Layar LCD: halaman bergantian ----------
 // Tulisan memakai bahasa sehari-hari supaya mudah dipahami orang awam. Halaman:
-// status, angka, saran (jika tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
-const int MAKS_HALAMAN = 5;
+// status, angka, dalam dan luar, saran (jika tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
+const int MAKS_HALAMAN = 6;
 char isiHalaman[MAKS_HALAMAN][2][17];
 int jumlahHalaman = 0;        // 0 = layar sedang dipakai pesan khusus (sensor gagal)
 int halamanSekarang = 0;
@@ -526,7 +531,8 @@ void tulisHalaman() {
 }
 
 void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
-                  int nomorSaran, int prediksi, bool luarGagal) {
+                  int nomorSaran, int prediksi, float rhLuar, float suhuLuar) {
+  bool luarGagal = isnan(rhLuar);
   char b1[17], b2[17];
   jumlahHalaman = 0;
 
@@ -553,16 +559,22 @@ void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
   snprintf(b2, sizeof(b2), "Suhu:%7.1f C", suhu);
   tambahHalaman(b1, b2);
 
-  // 3) Saran singkat, sama dengan saran di pesan bot
+  // 3) Dalam dan luar berdampingan. Sensor luar gagal: ditulis "--", bukan angka lama
+  snprintf(b1, sizeof(b1), "Dalam %3.0f%% %4.1fC", rh, suhu);
+  if (luarGagal) snprintf(b2, sizeof(b2), "Luar    --");
+  else snprintf(b2, sizeof(b2), "Luar  %3.0f%% %4.1fC", rhLuar, suhuLuar);
+  tambahHalaman(b1, b2);
+
+  // 4) Saran singkat, sama dengan saran di pesan bot
   if (st > 0) tambahHalaman(DAFTAR_SARAN[nomorSaran].lcd1, DAFTAR_SARAN[nomorSaran].lcd2);
 
-  // 4) Prediksi, paling lama 30 menit (dibatasi 2 digit supaya muat)
+  // 5) Prediksi, paling lama 30 menit (dibatasi 2 digit supaya muat)
   if (prediksi > 0) {
     snprintf(b2, sizeof(b2), "dalam ~%d menit", prediksi > 99 ? 99 : prediksi);
     tambahHalaman("Awas! BAHAYA", b2);
   }
 
-  // 5) Sensor luar gagal: ditulis supaya tidak gagal diam-diam
+  // 6) Sensor luar gagal: ditulis supaya tidak gagal diam-diam
   if (luarGagal) tambahHalaman("Sensor luar", "tidak terbaca");
 
   // Status berubah: langsung kembali ke halaman status
@@ -634,12 +646,24 @@ void aturTombol() {
 // ---------- Program utama ----------
 int statusTerakhir = -1;
 unsigned long waktuKirimBahaya = 0, waktuKirimPrediksi = 0, waktuBaca = 0;
-int stTerakhir = 0;
 int gagalBeruntun = 0;                 // jumlah gagal baca sensor wajib berturut-turut
 bool sensorGagalDilaporkan = false;
 float rhLuarTerakhir = NAN, suhuLuarTerakhir = NAN;
 unsigned long waktuLuarTerakhir = 0;
 unsigned long waktuPrediksiMulai = 0;  // sejak kapan prediksi BAHAYA muncul terus-menerus
+
+// Kode gangguan = jumlah bip. Yang paling penting didahulukan, 0 = tidak ada gangguan.
+int kodeGangguan() {
+  static unsigned long wifiPutusSejak = 0;
+  bool tersambung = WiFi.status() == WL_CONNECTED;
+  if (tersambung) wifiPutusSejak = 0;
+  else if (wifiPutusSejak == 0) wifiPutusSejak = millis();
+
+  if (gagalBeruntun >= GAGAL_TAMPIL_LCD) return 2;                             // DHT22 dalam tidak terbaca
+  if (!tersambung && millis() - wifiPutusSejak >= WIFI_PUTUS_BIP) return 3;    // WiFi putus
+  if (tersambung && pesanTertunda.length() > 0) return 4;                      // pesan Telegram gagal terkirim
+  return 0;
+}
 
 void setup() {
   Serial.begin(115200);
@@ -671,7 +695,7 @@ void setup() {
 }
 
 void loop() {
-  aturBuzzer(stTerakhir);
+  aturBuzzer(kodeGangguan());
   aturTombol();
   aturLayar();
 
@@ -696,7 +720,6 @@ void loop() {
     if (gagalBeruntun >= GAGAL_TAMPIL_LCD) {
       layarKhusus("Sensor gagal:", "DHT22 dalam");
       setLED(-1);           // status tidak diketahui, semua LED mati
-      stTerakhir = -1;      // buzzer ikut mati
     }
     if (gagalBeruntun == GAGAL_LAPOR_BOT) {
       kirimPenting(String("[SENSOR GAGAL] ") + NAMA_RUANG + "\nDHT22 dalam" +
@@ -752,7 +775,7 @@ void loop() {
   cariPenyebab(st, rh, suhu, masalahRH, masalahSuhu);
   int nomorSaran = pilihSaran(masalahRH, masalahSuhu, kelembapanAbsolut(suhu, rh),
                               kelembapanAbsolut(suhuLuar, rhLuar));
-  susunHalaman(st, rh, suhu, masalahRH, masalahSuhu, nomorSaran, prediksi, isnan(rhLuar));
+  susunHalaman(st, rh, suhu, masalahRH, masalahSuhu, nomorSaran, prediksi, rhLuar, suhuLuar);
 
   // 1) Status berubah
   if (st != statusTerakhir) {
@@ -788,6 +811,4 @@ void loop() {
                             nantiRH, nantiSuhu, false, info));
     waktuKirimPrediksi = millis();
   }
-
-  stTerakhir = st;
 }

@@ -158,6 +158,7 @@ LCD memakai bahasa sehari-hari dan berganti halaman tiap 3 detik:
 |---|---|---|
 | Status | `Udara: WASPADA` / `Terlalu kering` | Selalu. Penyebab: terlalu lembap, terlalu kering, terlalu panas, terlalu dingin, atau gabungannya (misalnya `Panas & lembap`) |
 | Angka | `Kelembapan:  30%` / `Suhu:   25.0 C` | Selalu |
+| Dalam dan luar | `Dalam  46% 24.5C` / `Luar   57% 27.4C` | Selalu. Kalau sensor luar gagal, baris kedua `Luar    --` |
 | Saran | `Buka pintu dan` / `naikkan suhu AC` | Saat Waspada atau Bahaya. Isinya sama dengan saran di pesan bot |
 | Prediksi | `Awas! BAHAYA` / `dalam ~12 menit` | Saat tren memprediksi Bahaya |
 | Sensor luar | `Sensor luar` / `tidak terbaca` | Saat sensor luar gagal dibaca |
@@ -190,7 +191,7 @@ Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik,
 | LCD 16x2 + modul I2C | 1 | Alamat I2C (0x27 atau 0x3F) dicari otomatis. Modul I2C yang diberi 5V biasanya menarik jalur SDA/SCL ke 5V, padahal pin ESP32 bekerja di 3,3V. Pakai pengubah level (level shifter) atau pastikan pull-up modul ke 3,3V |
 | LED hijau, kuning, merah + resistor 220 ohm | 3 | |
 | Tombol tekan (push button) | 1 | Satu kaki ke GPIO32, kaki seberangnya ke GND. Tidak perlu resistor, kode memakai pull-up bawaan ESP32 |
-| Buzzer pasif | 1 | Kode memakai `tone()` untuk bunyi 1000 Hz. Pasang lewat resistor 220 ohm: buzzer pasif jenis kumparan (sekitar 16 ohm) menarik arus melebihi batas pin ESP32 kalau disambung langsung |
+| Buzzer pasif | 1 | Penanda gangguan alat lewat jumlah bip, bukan alarm BAHAYA. Kode memakai `tone()` untuk bunyi 1000 Hz. Pasang lewat resistor 220 ohm: buzzer pasif jenis kumparan (sekitar 16 ohm) menarik arus melebihi batas pin ESP32 kalau disambung langsung |
 | Adaptor 5V minimal 1A (lebih aman 2A) dan kabel USB data | 1 | ESP32 saat memakai WiFi butuh arus cukup besar. Adaptor lemah membuat ESP32 restart, dan pesan MENYALA akan menyebut "tegangan listrik turun" |
 | Breadboard dan kabel jumper | | Untuk uji coba saja. Sambungan breadboard lama-lama kendor, membuat sensor sering gagal baca atau ESP32 restart |
 | PCB lubang (PCB dot matrix), header female, terminal sekrup | | Untuk pemasangan permanen. ESP32 ditancapkan ke papan terminal (terminal shield) atau ke header female yang disolder di PCB, supaya mudah diganti. Jalur 3,3V, 5V, dan GND disolder di PCB, kabel sensor luar lewat terminal sekrup. PCB tidak ada di Wokwi karena Wokwi hanya mensimulasikan sambungan listrik |
@@ -220,7 +221,8 @@ Pengaman di alat asli:
 - Watchdog: kalau program macet lebih dari 1 menit, ESP32 restart sendiri dan bot mengirim pesan MENYALA dengan penyebab "watchdog".
 - WiFi yang putus lebih dari 30 detik disambung ulang.
 - Batas waktu kirim pesan dipasang (sambungan 5 detik, jabat tangan TLS 10 detik, jawaban 5 detik). Batas bawaan jabat tangan TLS di ESP32 adalah 120 detik, sehingga program bisa berhenti 2 menit saat internet putus-putus.
-- Sensor yang gagal sesekali diabaikan. Baru setelah 3 kali gagal berturut-turut LCD menulis "Sensor gagal" dan semua LED serta buzzer mati, dan setelah 1 menit bot diberi tahu.
+- Sensor yang gagal sesekali diabaikan. Baru setelah 3 kali gagal berturut-turut LCD menulis "Sensor gagal", semua LED mati, dan buzzer memberi 2 bip, dan setelah 1 menit bot diberi tahu.
+- Buzzer hanya berbunyi saat alatnya bermasalah: 2 bip berarti DHT22 dalam tidak terbaca, 3 bip berarti WiFi putus lebih dari 10 detik, 4 bip berarti pesan Telegram gagal terkirim dan sedang dicoba ulang. Bip diulang tiap 5 detik sampai gangguannya selesai. Kalau ada beberapa gangguan sekaligus, yang dibunyikan jumlah bip paling kecil. Status BAHAYA tidak membunyikan buzzer, tandanya LED merah, LCD, dan pesan bot.
 
 ## Keterbatasan
 
