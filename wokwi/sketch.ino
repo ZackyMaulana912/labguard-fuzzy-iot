@@ -30,6 +30,13 @@
 #define BOT_TOKEN "ISI_TOKEN_BOT"   // dari @BotFather
 #define CHAT_ID   "ISI_CHAT_ID"     // dari @userinfobot
 #endif
+// Web pemantau untuk HP (folder web/, di Vercel). Kosong = data tidak dikirim ke web.
+#ifndef WEB_URL
+#define WEB_URL   ""                // misalnya "https://labguard.vercel.app", tanpa / di akhir
+#endif
+#ifndef WEB_KUNCI
+#define WEB_KUNCI ""                // sama dengan KUNCI_ALAT di pengaturan Vercel
+#endif
 const char* NAMA_RUANG = "Lab Komputer";
 
 const int PIN_DHT_DALAM = 15;
@@ -297,7 +304,9 @@ bool tokenKosong() { return String(BOT_TOKEN) == "ISI_TOKEN_BOT"; }
 // batasMs = lama menunggu jawaban. Isi jawaban hanya diambil jika kode 200.
 int mintaTelegram(const String& metode, String* jawaban, uint16_t batasMs) {
   WiFiClientSecure klien;
-  klien.setInsecure();
+  // Sertifikat server diperiksa dengan daftar CA bawaan (Mozilla), supaya alat menolak
+  // server palsu dan token atau kunci tidak terkirim ke penyadap di WiFi.
+  klien.useBuiltinCACertBundle();
   klien.setHandshakeTimeout(10);   // detik. Bawaannya 120 detik, terlalu lama saat internet putus-putus
   HTTPClient http;
   http.setConnectTimeout(5000);    // ms
@@ -667,6 +676,79 @@ void tugasPerintah(void*) {
   }
 }
 
+// ---------- Kirim data ke web ----------
+// Tiap 1 menit data terakhir dikirim ke web (web/ di Vercel) supaya bisa dilihat di HP
+// lewat QR di bawah LCD. Berjalan di core 0 seperti tugasPerintah, jadi loop() tidak
+// tertahan saat internet lambat. Status, penyebab, dan saran dikirim apa adanya supaya
+// isinya sama dengan LCD dan bot.
+const unsigned long INTERVAL_WEB = 60000;   // ms
+
+String jsonTeks(const String& s) {
+  String hasil = "\"";
+  for (unsigned int i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"' || c == '\\') { hasil += '\\'; hasil += c; }
+    else if ((unsigned char)c < 0x20) hasil += ' ';
+    else hasil += c;
+  }
+  return hasil + "\"";
+}
+
+String jsonAngka(float x, int desimal) { return isnan(x) ? "null" : String(x, desimal); }
+
+String buatJsonWeb(const Keadaan& k) {
+  float ahLuar = kelembapanAbsolut(k.suhuLuar, k.rhLuar);
+  String j = "{";
+  j += "\"rh\":" + jsonAngka(k.rh, 1);
+  j += ",\"suhu\":" + jsonAngka(k.suhu, 1);
+  j += ",\"rhLuar\":" + jsonAngka(k.rhLuar, 1);
+  j += ",\"suhuLuar\":" + jsonAngka(k.suhuLuar, 1);
+  j += ",\"status\":" + String(k.st);
+  j += ",\"penyebab\":" + jsonTeks(teksPenyebab(k.masalahRH, k.masalahSuhu));
+  j += ",\"saran\":" + jsonTeks(buatSaran(k.masalahRH, k.masalahSuhu, kelembapanAbsolut(k.suhu, k.rh), ahLuar));
+  j += ",\"prediksi\":" + String(k.prediksi);
+  j += String(",\"prediksiDipastikan\":") + (k.prediksiDipastikan ? "true" : "false");
+  j += String(",\"trenSiap\":") + (k.trenSiap ? "true" : "false");
+  j += ",\"lajuRH\":" + String(k.lajuRH, 3);
+  j += ",\"lajuSuhu\":" + String(k.lajuSuhu, 3);
+  j += String(",\"dalamGagal\":") + (k.dalamGagal ? "true" : "false");
+  j += ",\"nyala\":" + String(millis() / 1000);
+  j += ",\"rssi\":" + String(WiFi.RSSI());
+  return j + "}";
+}
+
+int kirimWeb(const String& isi) {
+  WiFiClientSecure klien;
+  // Sertifikat server diperiksa dengan daftar CA bawaan (Mozilla), supaya alat menolak
+  // server palsu dan token atau kunci tidak terkirim ke penyadap di WiFi.
+  klien.useBuiltinCACertBundle();
+  klien.setHandshakeTimeout(10);   // detik
+  HTTPClient http;
+  http.setConnectTimeout(5000);    // ms
+  http.setTimeout(5000);
+  http.begin(klien, String(WEB_URL) + "/api/kirim");
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Authorization", String("Bearer ") + WEB_KUNCI);
+  int kode = http.POST(isi);
+  http.end();
+  return kode;
+}
+
+void tugasWeb(void*) {
+  vTaskDelay(pdMS_TO_TICKS(20000));   // tunggu pembacaan pertama dan pesan MENYALA
+  for (;;) {
+    unsigned long mulai = millis();
+    Keadaan k = salinKeadaan();
+    if (WiFi.status() == WL_CONNECTED && k.ada) {
+      int kode = kirimWeb(buatJsonWeb(k));
+      // 401 = WEB_KUNCI tidak sama dengan KUNCI_ALAT di Vercel
+      Serial.printf("[WEB] Kirim data: kode HTTP %d, sisa memori %u byte\r\n", kode, ESP.getFreeHeap());
+    }
+    unsigned long lama = millis() - mulai;
+    vTaskDelay(pdMS_TO_TICKS(lama < INTERVAL_WEB - 5000 ? INTERVAL_WEB - lama : 5000));
+  }
+}
+
 // ---------- Output lokal ----------
 void setLED(int st) {
   digitalWrite(PIN_LED_HIJAU, st == 0);
@@ -947,6 +1029,8 @@ void setup() {
   // Tugas perintah bot di core 0 (WiFi juga di core 0, loop() di core 1).
   // Stack 16 KB karena koneksi TLS ke Telegram butuh memori cukup besar.
   xTaskCreatePinnedToCore(tugasPerintah, "perintah", 16384, nullptr, 1, nullptr, 0);
+  if (strlen(WEB_URL) > 0) xTaskCreatePinnedToCore(tugasWeb, "web", 12288, nullptr, 1, nullptr, 0);
+  else Serial.println("[WEB] WEB_URL belum diisi, data tidak dikirim ke web.");
 }
 
 void loop() {

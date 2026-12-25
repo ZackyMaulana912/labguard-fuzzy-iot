@@ -6,3 +6,7 @@
 #define WIFI_PASS "SANDI_WIFI"
 #define BOT_TOKEN "ISI_TOKEN_BOT"   // dari @BotFather
 #define CHAT_ID   "ISI_CHAT_ID"     // dari @userinfobot
+
+// Web pemantau untuk HP (folder web/). Kosongkan jika tidak dipakai.
+#define WEB_URL   ""                // alamat dari Vercel, misalnya "https://labguard.vercel.app"
+#define WEB_KUNCI ""                // kunci acak, sama dengan KUNCI_ALAT di pengaturan Vercel
