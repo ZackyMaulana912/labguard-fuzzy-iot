@@ -178,6 +178,24 @@ Tombol (GPIO32 ke GND):
 - Peringatan dini kalau tren memprediksi Bahaya dalam 30 menit ke depan (paling sering tiap 10 menit). Laju perubahan kelembapan dan suhu dihitung dengan regresi linear dari data 1 menit terakhir, lalu fuzzy dihitung untuk menit ke-1 sampai ke-30 dengan nilai perkiraan itu. Menit pertama yang hasilnya Bahaya dilaporkan. Prediksi baru dipakai setelah bertahan 1 menit, karena di awal tren data 1 menit terakhir masih bercampur data sebelum tren dan perkiraannya terlalu lama.
 - Sensor gagal: DHT22 dalam tidak terbaca selama 1 menit, lalu pesan pulih saat sensor terbaca lagi.
 
+Bagian pesan dipisah baris kosong (status, angka dalam dan luar, penyebab, saran) supaya mudah dibaca di HP. Nilai fuzzy tidak ditulis di pesan bot, hanya label statusnya. Nilainya tetap tampil di Serial Monitor.
+
+### Perintah bot
+
+Bot juga menjawab perintah. Daftarnya muncul di tombol menu "/" Telegram (dipasang otomatis saat alat menyala), atau bisa diketik sendiri:
+
+| Perintah | Isi jawaban |
+|---|---|
+| `/status` | Kondisi lengkap: status, angka dalam dan luar, penyebab, saran |
+| `/suhu` | Suhu dalam dan luar, status di bawahnya |
+| `/kelembapan` | Kelembapan dalam dan luar, status di bawahnya |
+| `/saran` | Status, penyebab, dan saran |
+| `/prediksi` | Perkiraan menit menuju Bahaya dan arah tren 1 menit terakhir |
+| `/alat` | Lama menyala, sinyal WiFi, sensor dalam dan luar terbaca atau tidak, pesan tertunda |
+| `/bantuan` | Daftar perintah |
+
+Hanya chat dengan `CHAT_ID` yang dijawab, chat dari orang lain diabaikan. Perintah yang dikirim saat alat mati tidak dijawab setelah alat menyala, supaya tidak ada jawaban basi. Perintah ditangani tugas terpisah di core 0 dengan long polling (menunggu pesan baru sampai 25 detik), jadi pembacaan sensor dan LCD tidak ikut tertahan.
+
 Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik, lalu jedanya dilipatgandakan sampai paling lama 5 menit. Pesan yang akhirnya terkirim diberi catatan berapa menit tertunda.
 
 ## Alat asli

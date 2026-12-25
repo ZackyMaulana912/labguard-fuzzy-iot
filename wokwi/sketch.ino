@@ -64,6 +64,23 @@ LiquidCrystal_I2C* lcd = nullptr;   // alamat I2C dicari saat menyala (0x27 atau
 // GAGAL_TETAP (misalnya token belum diisi atau salah, percuma diulang).
 enum HasilKirim { TERKIRIM, COBA_LAGI, GAGAL_TETAP };
 
+// Keadaan terbaru ruangan, disalin oleh loop() tiap selesai membaca sensor dan dibaca
+// oleh tugas perintah bot (/suhu, /status, ...) yang berjalan terpisah di core 0.
+// Disalin di dalam kunci supaya tugas perintah tidak membaca data setengah diperbarui.
+struct Keadaan {
+  bool ada = false;          // sudah pernah terbaca sejak menyala
+  bool dalamGagal = false;   // DHT22 dalam gagal 3 kali berturut-turut atau lebih
+  float rh = NAN, suhu = NAN, rhLuar = NAN, suhuLuar = NAN, nilai = 0;
+  int st = 0, masalahRH = 0, masalahSuhu = 0;
+  int prediksi = -1;         // menit ke BAHAYA yang sudah stabil, -1 = tidak ada
+  bool prediksiDipastikan = false;   // ada tanda BAHAYA tetapi belum bertahan 1 menit
+  bool trenSiap = false;     // data tren sudah cukup (minimal 10 sampel)
+  float lajuRH = 0, lajuSuhu = 0;
+  bool adaTertunda = false;  // ada pesan penting yang sedang dicoba ulang
+};
+Keadaan keadaan;
+portMUX_TYPE kunciKeadaan = portMUX_INITIALIZER_UNLOCKED;
+
 // FUZZY-BEGIN
 // ---------- Fungsi keanggotaan ----------
 float trap(float x, float a, float b, float c, float d) {
@@ -248,6 +265,10 @@ int menitKeBahaya(float rh, float suhu, float lajuRH, float lajuSuhu,
 }
 
 // ---------- Telegram ----------
+// Angka bulat tanpa spasi. String(x, 0) menambah spasi di depan angka satu digit
+// (terbukti: "tertunda  0 menit"), jadi pakai ini untuk angka tanpa desimal.
+String bulat(float x) { return String((long)lroundf(x)); }
+
 String urlEncode(const String& s) {
   String hasil;
   const char* hex = "0123456789ABCDEF";
@@ -270,14 +291,48 @@ void matikanBuzzer() {
   if (buzzerNyala) { noTone(PIN_BUZZER); buzzerNyala = false; }
 }
 
-HasilKirim kirimTelegram(const String& pesan) {
+bool tokenKosong() { return String(BOT_TOKEN) == "ISI_TOKEN_BOT"; }
+
+// Satu permintaan ke API Telegram, misalnya "sendMessage?..." atau "getUpdates?...".
+// batasMs = lama menunggu jawaban. Isi jawaban hanya diambil jika kode 200.
+int mintaTelegram(const String& metode, String* jawaban, uint16_t batasMs) {
+  WiFiClientSecure klien;
+  klien.setInsecure();
+  klien.setHandshakeTimeout(10);   // detik. Bawaannya 120 detik, terlalu lama saat internet putus-putus
+  HTTPClient http;
+  http.setConnectTimeout(5000);    // ms
+  http.setTimeout(batasMs);
+  http.begin(klien, String("https://api.telegram.org/bot") + BOT_TOKEN + "/" + metode);
+  int kode = http.GET();
+  if (kode == 200 && jawaban) *jawaban = http.getString();
+  http.end();
+  return kode;
+}
+
+void tampilkanPesan(const String& pesan) {
   Serial.println("----- PESAN BOT -----");
   // Pesan bot memakai \n, terminal butuh \r\n supaya tiap baris mulai dari kiri
   String pesanSerial = pesan;
   pesanSerial.replace("\n", "\r\n");
   Serial.println(pesanSerial);
   Serial.println("---------------------");
-  if (String(BOT_TOKEN) == "ISI_TOKEN_BOT") {
+}
+
+HasilKirim hasilDariKode(int kode) {
+  Serial.printf("[BOT] Kode HTTP: %d\r\n", kode);
+  if (kode == 200) return TERKIRIM;
+  if (kode < 0 || kode == 429 || kode >= 500) return COBA_LAGI;   // jaringan, antre, atau server
+  return GAGAL_TETAP;                                             // misalnya 401: token salah
+}
+
+String metodeKirim(const String& pesan) {
+  return String("sendMessage?chat_id=") + CHAT_ID + "&text=" + urlEncode(pesan);
+}
+
+// Dipanggil dari loop()
+HasilKirim kirimTelegram(const String& pesan) {
+  tampilkanPesan(pesan);
+  if (tokenKosong()) {
     Serial.println("[BOT] Token belum diisi, pesan hanya ditampilkan di Serial.");
     return GAGAL_TETAP;
   }
@@ -289,21 +344,7 @@ HasilKirim kirimTelegram(const String& pesan) {
   // berbunyi terus tanpa putus, dan watchdog direset supaya ESP32 tidak restart.
   matikanBuzzer();
   esp_task_wdt_reset();
-  WiFiClientSecure klien;
-  klien.setInsecure();
-  klien.setHandshakeTimeout(10);   // detik. Bawaannya 120 detik, terlalu lama saat internet putus-putus
-  HTTPClient http;
-  http.setConnectTimeout(5000);    // ms
-  http.setTimeout(5000);           // ms
-  String url = String("https://api.telegram.org/bot") + BOT_TOKEN +
-               "/sendMessage?chat_id=" + CHAT_ID + "&text=" + urlEncode(pesan);
-  http.begin(klien, url);
-  int kode = http.GET();
-  http.end();
-  Serial.printf("[BOT] Kode HTTP: %d\r\n", kode);
-  if (kode == 200) return TERKIRIM;
-  if (kode < 0 || kode == 429 || kode >= 500) return COBA_LAGI;   // jaringan, antre, atau server
-  return GAGAL_TETAP;                                             // misalnya 401: token salah
+  return hasilDariKode(mintaTelegram(metodeKirim(pesan), nullptr, 5000));
 }
 
 // Pesan penting (status berubah, pengingat BAHAYA, sensor gagal, sistem menyala) yang
@@ -326,7 +367,7 @@ void kirimPenting(const String& pesan) {
 void cobaKirimUlang() {
   if (pesanTertunda.length() == 0 || millis() - waktuCobaLagi < jedaCobaLagi) return;
   unsigned long menit = (millis() - waktuTertunda) / 60000;
-  String catatan = "\n(Pesan ini tertunda " + String((float)menit, 0) + " menit karena gangguan jaringan)";
+  String catatan = "\n\n(Pesan ini tertunda " + String(menit) + " menit karena gangguan jaringan)";
   if (kirimTelegram(pesanTertunda + catatan) == COBA_LAGI) {
     waktuCobaLagi = millis();
     jedaCobaLagi = (jedaCobaLagi * 2 > 300000UL) ? 300000UL : jedaCobaLagi * 2;
@@ -387,33 +428,243 @@ String buatSaran(int masalahRH, int masalahSuhu, float ahDalam, float ahLuar) {
   return s;
 }
 
+// Nilai fuzzy (0 sampai 100) tidak ditulis di pesan bot atas permintaan Zacky,
+// karena membingungkan orang awam. Nilainya tetap tampil di Serial Monitor.
+String barisStatus(int st, float nilai) {
+  return "Status: " + String(NAMA_STATUS[st]);
+}
+
+String teksPenyebab(int masalahRH, int masalahSuhu) {
+  bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
+  bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;
+  if (lembap && panas) return "ruangan panas dan lembap, terasa gerah dan komputer mudah kepanasan";
+  if (lembap && dingin) return "ruangan dingin dan lembap, risiko embun pada perangkat";
+  if (kering && panas) return "ruangan panas dan kering, AC kemungkinan tidak mendinginkan";
+  if (kering && dingin) return "ruangan dingin dan kering, risiko listrik statis pada komputer";
+  if (lembap) return "kelembapan tinggi, risiko embun dan korosi pada komputer";
+  if (kering) return "udara terlalu kering, risiko listrik statis pada komputer";
+  if (panas) return "suhu terlalu panas, tidak nyaman dan komputer mudah kepanasan";
+  if (dingin) return "suhu terlalu dingin, tidak nyaman dan boros listrik AC";
+  return "";
+}
+
 // masalahRH dan masalahSuhu dari cariPenyebab(). tulisPenyebab false untuk pesan
 // prediksi, karena pemicunya sudah dijelaskan di baris tambahan.
+// Bagian pesan dipisah baris kosong supaya mudah dibaca di HP.
 String buatPesan(const char* judul, int st, float nilai, float rh, float suhu,
                  float rhLuar, float suhuLuar, int masalahRH, int masalahSuhu,
                  bool tulisPenyebab, const String& tambahan) {
   float ahDalam = kelembapanAbsolut(suhu, rh);
   float ahLuar = kelembapanAbsolut(suhuLuar, rhLuar);
   String p = String("[") + judul + "] " + NAMA_RUANG + "\n";
-  p += "Status: " + String(NAMA_STATUS[st]) + " (nilai " + String(nilai, 0) + ")\n";
-  p += "Dalam: " + String(rh, 0) + "%, " + String(suhu, 1) + " C\n";
-  if (isnan(rhLuar)) p += "Luar : tidak terbaca\n";
-  else p += "Luar : " + String(rhLuar, 0) + "%, " + String(suhuLuar, 1) + " C\n";
-  if (tulisPenyebab) {
-    bool lembap = masalahRH == RH_LEMBAP, kering = masalahRH == RH_KERING;
-    bool panas = masalahSuhu == SUHU_PANAS, dingin = masalahSuhu == SUHU_DINGIN;
-    if (lembap && panas) p += "Penyebab: ruangan panas dan lembap, terasa gerah dan komputer mudah kepanasan\n";
-    else if (lembap && dingin) p += "Penyebab: ruangan dingin dan lembap, risiko embun pada perangkat\n";
-    else if (kering && panas) p += "Penyebab: ruangan panas dan kering, AC kemungkinan tidak mendinginkan\n";
-    else if (kering && dingin) p += "Penyebab: ruangan dingin dan kering, risiko listrik statis pada komputer\n";
-    else if (lembap) p += "Penyebab: kelembapan tinggi, risiko embun dan korosi pada komputer\n";
-    else if (kering) p += "Penyebab: udara terlalu kering, risiko listrik statis pada komputer\n";
-    else if (panas) p += "Penyebab: suhu terlalu panas, tidak nyaman dan komputer mudah kepanasan\n";
-    else if (dingin) p += "Penyebab: suhu terlalu dingin, tidak nyaman dan boros listrik AC\n";
-  }
-  if (tambahan.length() > 0) p += tambahan + "\n";
+  p += barisStatus(st, nilai) + "\n\n";
+  p += "Dalam: " + bulat(rh) + "%, " + String(suhu, 1) + " C\n";
+  if (isnan(rhLuar)) p += "Luar: tidak terbaca\n\n";
+  else p += "Luar: " + bulat(rhLuar) + "%, " + String(suhuLuar, 1) + " C\n\n";
+  String sebab = teksPenyebab(masalahRH, masalahSuhu);
+  if (tulisPenyebab && sebab.length() > 0) p += "Penyebab: " + sebab + "\n\n";
+  if (tambahan.length() > 0) p += tambahan + "\n\n";
   p += "Saran: " + buatSaran(masalahRH, masalahSuhu, ahDalam, ahLuar);
   return p;
+}
+
+// ---------- Perintah bot (/suhu, /status, ...) ----------
+// Berjalan di tugas terpisah (core 0) supaya loop() tidak tertahan saat menunggu pesan.
+// Tugas ini memakai "long polling": bertanya ke Telegram apakah ada pesan baru dan
+// menunggu sampai 25 detik. Pesan yang datang langsung dijawab, jadi balasan cepat.
+// Hanya chat dengan CHAT_ID yang dijawab, chat dari orang lain diabaikan.
+const char* DAFTAR_PERINTAH =
+  "/status: kondisi lengkap, penyebab, dan saran\n"
+  "/suhu: suhu dalam dan luar\n"
+  "/kelembapan: kelembapan dalam dan luar\n"
+  "/saran: apa yang perlu dilakukan\n"
+  "/prediksi: perkiraan menuju BAHAYA\n"
+  "/alat: kondisi alat (WiFi, sensor, lama menyala)\n"
+  "/bantuan: daftar perintah ini";
+
+// Daftar untuk tombol menu "/" di Telegram (setMyCommands)
+const char* MENU_PERINTAH =
+  "[{\"command\":\"status\",\"description\":\"Kondisi lengkap, penyebab, dan saran\"},"
+  "{\"command\":\"suhu\",\"description\":\"Suhu dalam dan luar\"},"
+  "{\"command\":\"kelembapan\",\"description\":\"Kelembapan dalam dan luar\"},"
+  "{\"command\":\"saran\",\"description\":\"Apa yang perlu dilakukan\"},"
+  "{\"command\":\"prediksi\",\"description\":\"Perkiraan menuju BAHAYA\"},"
+  "{\"command\":\"alat\",\"description\":\"Kondisi alat: WiFi, sensor, lama menyala\"},"
+  "{\"command\":\"bantuan\",\"description\":\"Daftar perintah\"}]";
+
+Keadaan salinKeadaan() {
+  portENTER_CRITICAL(&kunciKeadaan);
+  Keadaan k = keadaan;
+  portEXIT_CRITICAL(&kunciKeadaan);
+  return k;
+}
+
+String angkaLuar(float nilai, int digit, const char* satuan) {
+  if (isnan(nilai)) return "tidak terbaca";
+  return (digit == 0 ? bulat(nilai) : String(nilai, digit)) + satuan;
+}
+
+String arahTren(float laju, const char* satuan) {
+  if (fabsf(laju) < 0.05f) return "stabil";
+  return String(laju > 0 ? "naik " : "turun ") + String(fabsf(laju), 1) + satuan + " per menit";
+}
+
+String lamaMenyala() {
+  unsigned long menit = millis() / 60000;
+  if (menit < 60) return String(menit) + " menit";
+  unsigned long jam = menit / 60;
+  if (jam < 24) return String(jam) + " jam " + String(menit % 60) + " menit";
+  return String(jam / 24) + " hari " + String(jam % 24) + " jam";
+}
+
+String jawabPerintah(String perintah) {
+  perintah.trim();
+  perintah.toLowerCase();
+  int potong = perintah.indexOf('@');          // "/suhu@NamaBot" di grup
+  if (potong > 0) perintah = perintah.substring(0, potong);
+  potong = perintah.indexOf(' ');
+  if (potong > 0) perintah = perintah.substring(0, potong);
+  if (perintah.startsWith("/")) perintah = perintah.substring(1);
+
+  if (perintah == "start" || perintah == "bantuan" || perintah == "help")
+    return String("[BANTUAN] ") + NAMA_RUANG + "\n\nPerintah yang bisa dipakai:\n\n" + DAFTAR_PERINTAH;
+
+  Keadaan k = salinKeadaan();
+  String kepala = String("] ") + NAMA_RUANG + "\n\n";
+
+  if (perintah == "alat") {
+    String p = "[ALAT" + kepala;
+    p += "Menyala sejak: " + lamaMenyala() + " lalu\n";
+    if (WiFi.status() == WL_CONNECTED) {
+      int rssi = WiFi.RSSI();
+      const char* mutu = rssi >= -60 ? "kuat" : rssi >= -75 ? "sedang" : "lemah";
+      p += "WiFi: tersambung, sinyal " + String(mutu) + " (" + String(rssi) + " dBm)\n";
+    } else {
+      p += "WiFi: putus\n";
+    }
+    p += String("Sensor dalam: ") + (!k.ada ? "belum terbaca" : k.dalamGagal ? "GAGAL dibaca" : "terbaca") + "\n";
+    p += String("Sensor luar: ") + (isnan(k.rhLuar) ? "tidak terbaca" : "terbaca") + "\n";
+    p += String("Pesan tertunda: ") + (k.adaTertunda ? "ada, sedang dicoba ulang" : "tidak ada");
+    return p;
+  }
+
+  // Perintah lain butuh data sensor dalam
+  String judul = perintah == "suhu" ? "SUHU" : perintah == "kelembapan" ? "KELEMBAPAN"
+               : perintah == "status" ? "STATUS" : perintah == "saran" ? "SARAN"
+               : perintah == "prediksi" ? "PREDIKSI" : "";
+  if (judul.length() == 0)
+    return "Perintah tidak dikenal. Ketik /bantuan untuk melihat daftar perintah.";
+  if (!k.ada) return "[" + judul + kepala + "Data belum ada, alat baru menyala. Coba lagi beberapa detik lagi.";
+  if (k.dalamGagal)
+    return "[" + judul + kepala + "DHT22 dalam tidak terbaca, status ruangan tidak bisa dinilai.\n\n"
+           "Saran: periksa kabel dan daya sensor.";
+
+  if (perintah == "status")
+    return buatPesan("STATUS", k.st, k.nilai, k.rh, k.suhu, k.rhLuar, k.suhuLuar,
+                     k.masalahRH, k.masalahSuhu, true, "");
+  if (perintah == "suhu")
+    return "[SUHU" + kepala + "Dalam: " + String(k.suhu, 1) + " C\n" +
+           "Luar: " + angkaLuar(k.suhuLuar, 1, " C") + "\n\n" + barisStatus(k.st, k.nilai);
+  if (perintah == "kelembapan")
+    return "[KELEMBAPAN" + kepala + "Dalam: " + bulat(k.rh) + "%\n" +
+           "Luar: " + angkaLuar(k.rhLuar, 0, "%") + "\n\n" + barisStatus(k.st, k.nilai);
+  if (perintah == "saran") {
+    String p = "[SARAN" + kepala + barisStatus(k.st, k.nilai) + "\n\n";
+    String sebab = teksPenyebab(k.masalahRH, k.masalahSuhu);
+    if (sebab.length() > 0) p += "Penyebab: " + sebab + "\n\n";
+    return p + "Saran: " + buatSaran(k.masalahRH, k.masalahSuhu, kelembapanAbsolut(k.suhu, k.rh),
+                                     kelembapanAbsolut(k.suhuLuar, k.rhLuar));
+  }
+  // prediksi
+  String p = "[PREDIKSI" + kepala + barisStatus(k.st, k.nilai) + "\n\n";
+  if (!k.trenSiap) return p + "Data tren belum cukup. Tunggu sekitar 1 menit setelah alat menyala.";
+  if (k.st == 2) p += "Ruangan sudah BAHAYA sekarang.\n\n";
+  else if (k.prediksi > 0) p += "Perkiraan: masuk BAHAYA dalam sekitar " + String(k.prediksi) +
+                                " menit jika tren sekarang berlanjut.\n\n";
+  else if (k.prediksiDipastikan) p += "Ada tanda menuju BAHAYA, sedang dipastikan (perlu bertahan 1 menit).\n\n";
+  else p += "Tidak ada tanda akan masuk BAHAYA dalam " + String(MENIT_PREDIKSI) + " menit ke depan.\n\n";
+  p += "Tren 1 menit terakhir:\n";
+  p += "Kelembapan " + arahTren(k.lajuRH, "%") + "\n";
+  p += "Suhu " + arahTren(k.lajuSuhu, " C");
+  return p;
+}
+
+// Mengambil angka setelah kunci JSON, misalnya "update_id":123 atau "id":-100123 (grup)
+String ambilAngka(const String& json, const char* kunci) {
+  int i = json.indexOf(kunci);
+  if (i < 0) return "";
+  i += strlen(kunci);
+  int awal = i;
+  while (i < (int)json.length() && (isdigit((unsigned char)json[i]) || json[i] == '-')) i++;
+  return json.substring(awal, i);
+}
+
+// Mengambil teks setelah kunci JSON sampai tanda petik penutup, misalnya "text":"/suhu"
+String ambilTeks(const String& json, const char* kunci) {
+  int i = json.indexOf(kunci);
+  if (i < 0) return "";
+  i += strlen(kunci);
+  String hasil;
+  while (i < (int)json.length() && json[i] != '"') {
+    if (json[i] == '\\' && i + 1 < (int)json.length()) i++;   // karakter yang di-escape
+    hasil += json[i++];
+  }
+  return hasil;
+}
+
+void tugasPerintah(void*) {
+  bool siap = false, menuTerpasang = false;
+  unsigned long cobaMenu = 0;
+  long long offset = 0;
+  // Tunggu pesan MENYALA dan status pertama dari loop() terkirim dulu, supaya saat
+  // menyala tidak ada dua koneksi ke Telegram sekaligus.
+  vTaskDelay(pdMS_TO_TICKS(15000));
+  for (;;) {
+    if (tokenKosong() || WiFi.status() != WL_CONNECTED) { vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
+    String jawaban;
+    // Menu "/" di Telegram. Kalau gagal dicoba lagi tiap 1 menit, perintah tetap bisa diketik.
+    if (!menuTerpasang && (cobaMenu == 0 || millis() - cobaMenu >= 60000)) {
+      cobaMenu = millis();
+      int kodeMenu = mintaTelegram("setMyCommands?commands=" + urlEncode(MENU_PERINTAH), nullptr, 5000);
+      Serial.printf("[PERINTAH] Pasang menu /: kode HTTP %d\r\n", kodeMenu);
+      menuTerpasang = kodeMenu == 200;
+    }
+    if (!siap) {
+      // Lewati pesan lama yang dikirim saat alat mati, supaya alat tidak menjawab perintah basi.
+      if (mintaTelegram("getUpdates?offset=-1&limit=1&timeout=0", &jawaban, 5000) != 200) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        continue;
+      }
+      String id = ambilAngka(jawaban, "\"update_id\":");
+      offset = id.length() ? atoll(id.c_str()) + 1 : 0;
+      siap = true;
+      Serial.println("[PERINTAH] Siap menerima perintah bot");
+      continue;
+    }
+    char teksOffset[24];
+    snprintf(teksOffset, sizeof(teksOffset), "%lld", offset);   // update_id bisa melebihi batas long
+    int kode = mintaTelegram(String("getUpdates?timeout=25&limit=1&offset=") + teksOffset +
+                             "&allowed_updates=%5B%22message%22%5D", &jawaban, 30000);
+    if (kode != 200) {
+      Serial.printf("[PERINTAH] Gagal mengambil pesan baru: kode HTTP %d, dicoba lagi 5 detik\r\n", kode);
+      vTaskDelay(pdMS_TO_TICKS(5000));
+      continue;
+    }
+    String id = ambilAngka(jawaban, "\"update_id\":");
+    if (id.length() == 0) continue;            // 25 detik tanpa pesan baru
+    offset = atoll(id.c_str()) + 1;
+    String chat = ambilAngka(jawaban, "\"chat\":{\"id\":");
+    String teks = ambilTeks(jawaban, "\"text\":\"");
+    if (chat != String(CHAT_ID)) {
+      Serial.println("[PERINTAH] Pesan dari chat lain, diabaikan");
+      continue;
+    }
+    if (teks.length() == 0) continue;           // misalnya stiker atau foto
+    Serial.println("[PERINTAH] Diterima: " + teks);
+    String balasan = jawabPerintah(teks);
+    tampilkanPesan(balasan);
+    hasilDariKode(mintaTelegram(metodeKirim(balasan), nullptr, 5000));
+  }
 }
 
 // ---------- Output lokal ----------
@@ -689,9 +940,13 @@ void setup() {
   Serial.println(WiFi.status() == WL_CONNECTED ? "WiFi terhubung" : "WiFi gagal, lanjut tanpa bot (dicoba lagi nanti)");
   lcd->clear();
 
-  String info = String("[MENYALA] ") + NAMA_RUANG + "\nSistem mulai memantau. Penyebab menyala: " +
-                alasanMenyala() + ".";
+  String info = String("[MENYALA] ") + NAMA_RUANG + "\n\nSistem mulai memantau.\nPenyebab menyala: " +
+                alasanMenyala() + ".\n\nKetik /bantuan untuk melihat perintah, misalnya /suhu atau /status.";
   kirimPenting(info);
+
+  // Tugas perintah bot di core 0 (WiFi juga di core 0, loop() di core 1).
+  // Stack 16 KB karena koneksi TLS ke Telegram butuh memori cukup besar.
+  xTaskCreatePinnedToCore(tugasPerintah, "perintah", 16384, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
@@ -720,6 +975,9 @@ void loop() {
     if (gagalBeruntun >= GAGAL_TAMPIL_LCD) {
       layarKhusus("Sensor gagal:", "DHT22 dalam");
       setLED(-1);           // status tidak diketahui, semua LED mati
+      portENTER_CRITICAL(&kunciKeadaan);
+      keadaan.dalamGagal = true;
+      portEXIT_CRITICAL(&kunciKeadaan);
     }
     if (gagalBeruntun == GAGAL_LAPOR_BOT) {
       kirimPenting(String("[SENSOR GAGAL] ") + NAMA_RUANG + "\nDHT22 dalam" +
@@ -777,6 +1035,21 @@ void loop() {
                               kelembapanAbsolut(suhuLuar, rhLuar));
   susunHalaman(st, rh, suhu, masalahRH, masalahSuhu, nomorSaran, prediksi, rhLuar, suhuLuar);
 
+  // Salinan untuk perintah bot (/suhu, /status, ...)
+  Keadaan baru;
+  baru.ada = true;
+  baru.dalamGagal = false;
+  baru.rh = rh; baru.suhu = suhu; baru.rhLuar = rhLuar; baru.suhuLuar = suhuLuar; baru.nilai = nilai;
+  baru.st = st; baru.masalahRH = masalahRH; baru.masalahSuhu = masalahSuhu;
+  baru.prediksi = prediksi;
+  baru.prediksiDipastikan = hasilPrediksi > 0 && prediksi < 0;
+  baru.trenSiap = jumlahSampel >= 10;
+  baru.lajuRH = lajuRH; baru.lajuSuhu = lajuSuhu;
+  baru.adaTertunda = pesanTertunda.length() > 0;
+  portENTER_CRITICAL(&kunciKeadaan);
+  keadaan = baru;
+  portEXIT_CRITICAL(&kunciKeadaan);
+
   // 1) Status berubah
   if (st != statusTerakhir) {
     if (statusTerakhir != -1 || st != 0) {
@@ -805,7 +1078,7 @@ void loop() {
                     : (lajuSuhu < -0.01f && nantiSuhu == SUHU_DINGIN) ? "penurunan suhu" : "";
     String pemicu = (trenRH.length() && trenSuhu.length()) ? trenRH + " dan " + trenSuhu
                   : trenRH.length() ? trenRH : trenSuhu.length() ? trenSuhu : String("tren sekarang");
-    String info = "Prediksi: masuk zona BAHAYA dalam sekitar " + String((float)prediksi, 0) +
+    String info = "Prediksi: masuk zona BAHAYA dalam sekitar " + String(prediksi) +
                   " menit jika " + pemicu + " berlanjut";
     kirimTelegram(buatPesan("PERINGATAN DINI", st, nilai, rh, suhu, rhLuar, suhuLuar,
                             nantiRH, nantiSuhu, false, info));
