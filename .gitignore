@@ -17,3 +17,7 @@ laporan/
 
 # Daftar belanja dan langkah rakit, tidak ikut ke GitHub
 rakit/
+
+# Sambungan proyek Vercel dan isian rahasianya (dibuat vercel link)
+.vercel
+.env*

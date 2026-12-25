@@ -1,0 +1,8 @@
+# Hanya folder web/ yang dikirim ke Vercel. Laporan, foto rakit, dan kode alat tidak ikut.
+/*
+!/web
+/web/node_modules
+/web/.next
+/web/.env*
+/web/AGENTS.md
+/web/tsconfig.tsbuildinfo

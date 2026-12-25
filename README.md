@@ -42,6 +42,7 @@ Kabel sensor luar keluar dari sisi kiri kotak alat, menyusur dinding, lalu lewat
 | `python/output/` | | Grafik fungsi keanggotaan, permukaan fuzzy, tabel uji |
 | `tools/cek_fuzzy.py` | Terminal | Memastikan fuzzy di ESP32 sama dengan versi Python |
 | `tools/gambar_rangkaian.py` | Terminal | Membuat ulang `gambar/rangkaian_wokwi.png` dari `wokwi/diagram.json` |
+| `web/` | Browser HP | Web pemantau (Next.js di Vercel), dibuka lewat QR di bawah LCD. Lihat `web/README.md` |
 | `gambar/` | | Gambar rangkaian prototipe, perkiraan bentuk kotak alat, pelindung sensor luar, dan jalur kabelnya |
 
 ## Yang perlu di-download
@@ -198,6 +199,12 @@ Hanya chat dengan `CHAT_ID` yang dijawab, chat dari orang lain diabaikan. Perint
 
 Pesan penting yang gagal terkirim karena jaringan dicoba ulang setelah 30 detik, lalu jedanya dilipatgandakan sampai paling lama 5 menit. Pesan yang akhirnya terkirim diberi catatan berapa menit tertunda.
 
+## Web pemantau
+
+Kondisi lab bisa dilihat siapa saja di HP lewat **https://labguard-dun.vercel.app**. QR alamat ini ditempel di bawah LCD. Halaman depan berisi kotak Lab 401 sampai 405; baru Lab 404 yang memakai alat, lainnya "Segera hadir". Halaman Lab 404 menampilkan status, angka dalam dan luar, saran, prediksi, dan grafik 24 jam, dan memperbarui sendiri. Kalau alat lebih dari 3 menit tidak mengirim data, halaman menulisnya dengan jelas supaya angka lama tidak dikira keadaan sekarang.
+
+Alat mengirim data tiap 1 menit (isi `WEB_URL` dan `WEB_KUNCI` di `pengaturan_alat.h`; kosong = tidak dikirim). Peringatan Telegram tetap hanya untuk dosen pemegang lab. Cara memasang di Vercel ada di `web/README.md`.
+
 ## Alat asli
 
 ### Komponen
@@ -238,13 +245,14 @@ Pengaman di alat asli:
 - Tombol restart: tahan tombol 5 detik kalau alat perlu dinyalakan ulang tanpa mencabut adaptor.
 - Watchdog: kalau program macet lebih dari 1 menit, ESP32 restart sendiri dan bot mengirim pesan MENYALA dengan penyebab "watchdog".
 - WiFi yang putus lebih dari 30 detik disambung ulang.
+- Sertifikat HTTPS server (Telegram dan web) diperiksa dengan daftar CA bawaan ESP32, jadi alat menolak server palsu dan token bot serta kunci web tidak terkirim ke penyadap.
 - Batas waktu kirim pesan dipasang (sambungan 5 detik, jabat tangan TLS 10 detik, jawaban 5 detik). Batas bawaan jabat tangan TLS di ESP32 adalah 120 detik, sehingga program bisa berhenti 2 menit saat internet putus-putus.
 - Sensor yang gagal sesekali diabaikan. Baru setelah 3 kali gagal berturut-turut LCD menulis "Sensor gagal", semua LED mati, dan buzzer memberi 2 bip, dan setelah 1 menit bot diberi tahu.
 - Buzzer hanya berbunyi saat alatnya bermasalah: 2 bip berarti DHT22 dalam tidak terbaca, 3 bip berarti WiFi putus lebih dari 10 detik, 4 bip berarti pesan Telegram gagal terkirim dan sedang dicoba ulang. Bip diulang tiap 5 detik sampai gangguannya selesai. Kalau ada beberapa gangguan sekaligus, yang dibunyikan jumlah bip paling kecil. Status BAHAYA tidak membunyikan buzzer, tandanya LED merah, LCD, dan pesan bot.
 
 ## Keterbatasan
 
-- Belum diuji di hardware asli. Logika program diuji dengan simulasi di komputer (sensor, WiFi, dan Telegram tiruan) dan di Wokwi. Bagian yang hanya bisa dibuktikan di alat asli: kabel DHT22 panjang, level tegangan LCD, ketepatan suhu DHT22 di dalam kotak, dan batas waktu kirim pesan di jaringan sungguhan.
+- Sudah dirakit dan diuji di alat asli (LCD, kedua DHT22, LED, tombol, bot, web). Yang belum: uji lama di lab sungguhan, perbandingan suhu dengan termometer, dan batas waktu kirim saat internet benar-benar putus-putus.
 - Sensor DHT22 luar awalnya di GPIO4 dan di Wokwi selalu gagal dibaca (TIMEOUT). Setelah dipindah ke GPIO19, sensor terbaca normal di Wokwi. Kenapa GPIO4 gagal belum diketahui.
 - Prediksi memakai garis lurus dari data 1 menit terakhir, jadi bisa meleset kalau perubahan tidak rata (misalnya pintu dibuka sebentar). Peringatan dini juga baru keluar 1 menit setelah tren dimulai.
 - Selama mengirim pesan bot program berhenti membaca sensor. Biasanya hanya beberapa detik, dan batas waktu di atas membatasinya sekitar 20 detik per pesan. Perhitungan tren memakai waktu baca sebenarnya, jadi hasilnya tidak ikut melenceng.
