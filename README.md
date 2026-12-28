@@ -117,7 +117,7 @@ Lalu di Antigravity atau VS Code:
 1. Di Telegram, chat @BotFather, kirim `/newbot`, ikuti langkahnya, salin token.
 2. Chat bot kamu sekali (kirim "halo"), supaya bot boleh mengirim pesan ke kamu.
 3. Chat @userinfobot untuk melihat Chat ID kamu.
-4. Untuk alat asli, isi token dan Chat ID di `wokwi/pengaturan_alat.h` (lihat bagian alat asli). Untuk coba di Wokwi, isi `BOT_TOKEN` dan `CHAT_ID` di bagian pengaturan simulasi `sketch.ino`, tetapi jangan di-commit.
+4. Untuk alat asli, isi token dan Chat ID di `wokwi/pengaturan_alat.h` (lihat bagian alat asli). File itu punya 3 slot penerima (`CHAT_ZACKY`, `CHAT_DOSEN`, `CHAT_GRUP`); pilih satu dengan `PAKAI_CHAT 1`, `2`, atau `3`. Untuk beberapa penerima sekaligus, buat grup Telegram berisi bot dan orang-orangnya, lalu pakai ID grup (diawali tanda minus). Orang yang dikirimi pesan harus pernah menekan Start di bot. Untuk coba di Wokwi, isi `BOT_TOKEN` dan `CHAT_ID` di bagian pengaturan simulasi `sketch.ino`, tetapi jangan di-commit.
 
 Penting: jangan simpan proyek Wokwi yang berisi token di akun publik, dan jangan unggah token ke GitHub. Siapa pun yang punya token bisa mengendalikan bot kamu. Kalau terlanjur bocor, minta token baru di @BotFather dengan `/revoke`.
 

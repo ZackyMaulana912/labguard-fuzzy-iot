@@ -20,6 +20,17 @@ if grep -q '"ISI_TOKEN_BOT"' pengaturan_alat.h; then
   echo "Peringatan: BOT_TOKEN belum diisi, pesan hanya tampil di Serial Monitor."
 fi
 
+# Slot penerima yang dipilih di PAKAI_CHAT harus sudah diisi
+SLOT=$(sed -n 's/^#define PAKAI_CHAT \([0-9]\).*/\1/p' pengaturan_alat.h)
+if [ -n "$SLOT" ]; then
+  NAMA_SLOT=$(echo "ZACKY DOSEN GRUP" | cut -d' ' -f"$SLOT")
+  if grep -q "^#define CHAT_$NAMA_SLOT *\"ISI_CHAT_ID\"" pengaturan_alat.h; then
+    echo "PAKAI_CHAT $SLOT dipilih, tapi CHAT_$NAMA_SLOT di pengaturan_alat.h belum diisi."
+    exit 1
+  fi
+  echo "Pesan bot dikirim ke slot $SLOT (CHAT_$NAMA_SLOT)."
+fi
+
 PORT="$1"
 if [ -z "$PORT" ]; then
   PORT=$(ls /dev/cu.usbserial-* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial* /dev/ttyUSB* 2>/dev/null | head -1 || true)
