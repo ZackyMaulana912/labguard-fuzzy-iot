@@ -54,7 +54,7 @@ const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipa
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
 const unsigned long WAKTU_WATCHDOG  = 60000;    // ESP32 restart sendiri jika program macet 1 menit
 const unsigned long PREDIKSI_STABIL = 60000;    // prediksi dipakai setelah muncul terus selama 1 menit
-const unsigned long GANTI_HALAMAN = 3000;     // LCD berganti halaman tiap 3 detik
+const unsigned long GANTI_HALAMAN = 10000;    // LCD berganti halaman tiap 10 detik
 const unsigned long TAHAN_RESTART = 5000;     // tombol ditahan 5 detik untuk restart
 const unsigned long ULANG_KODE_BIP = 5000;    // kode bip diulang tiap 5 detik selama gangguan belum selesai
 const unsigned long WIFI_PUTUS_BIP = 10000;   // WiFi putus sebentar diabaikan, baru berbunyi setelah 10 detik
@@ -841,26 +841,75 @@ void jagaWiFi() {
 
 // ---------- Layar LCD: halaman bergantian ----------
 // Tulisan memakai bahasa sehari-hari supaya mudah dipahami orang awam. Halaman:
-// status, angka, dalam dan luar, saran (jika tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
-const int MAKS_HALAMAN = 6;
+// status, angka, dalam dan luar, arti AMAN, WASPADA, BAHAYA (teks berjalan), saran (jika
+// tidak AMAN), prediksi (jika ada), sensor luar (jika gagal).
+const int MAKS_HALAMAN = 9;
 char isiHalaman[MAKS_HALAMAN][2][17];
+const char* teksJalan[MAKS_HALAMAN];   // baris 2 berupa teks berjalan, nullptr = teks biasa
 int jumlahHalaman = 0;        // 0 = layar sedang dipakai pesan khusus (sensor gagal)
 int halamanSekarang = 0;
 unsigned long waktuGantiHalaman = 0;
 bool tombolDitahan = false;   // hitung mundur restart sedang tampil, halaman jangan ditimpa
 int stDitampilkan = -1;       // status di halaman saat ini, -1 = mulai lagi dari halaman status
 
+// Teks berjalan di baris 2 halaman arti status. AMAN memakai batas Permenkes 48/2016
+// (dasar aturan fuzzy). Batas BAHAYA dihitung dari fuzzy: kelembapan di atas 73,4%
+// (semua suhu), atau suhu di atas 27,2 C saat kelembapan masuk kering atau tinggi.
+// Spasi di akhir = jeda sebelum teks diulang. Halaman tampil sampai satu putaran penuh.
+const char* JALAN_AMAN = "suhu 23-26 C dan kelembapan 40-60%    ";
+const char* JALAN_WASPADA = "di luar batas aman, tapi belum bahaya    ";
+const char* JALAN_BAHAYA = "kelembapan >73%, atau suhu >27 C saat udara kering/lembap    ";
+const unsigned long LANGKAH_JALAN = 300;   // ms per geser satu huruf
+int posisiJalan = 0;
+unsigned long waktuJalan = 0;
+
+void tulisBarisJalan(const char* teks) {
+  int n = strlen(teks);
+  char b[17];
+  for (int i = 0; i < 16; i++) b[i] = teks[(posisiJalan + i) % n];
+  b[16] = '\0';
+  lcd->setCursor(0, 1);
+  lcd->print(b);
+}
+
+// Dipanggil terus dari loop(): geser teks satu huruf tiap LANGKAH_JALAN
+void aturTeksJalan() {
+  if (jumlahHalaman == 0 || tombolDitahan || halamanSekarang >= jumlahHalaman) return;
+  const char* teks = teksJalan[halamanSekarang];
+  if (teks == nullptr || millis() - waktuJalan < LANGKAH_JALAN) return;
+  waktuJalan = millis();
+  posisiJalan = (posisiJalan + 1) % strlen(teks);
+  tulisBarisJalan(teks);
+}
+
 void tambahHalaman(const char* baris1, const char* baris2) {
   if (jumlahHalaman >= MAKS_HALAMAN) return;
   snprintf(isiHalaman[jumlahHalaman][0], 17, "%s", baris1);
   snprintf(isiHalaman[jumlahHalaman][1], 17, "%s", baris2);
+  teksJalan[jumlahHalaman] = nullptr;
   jumlahHalaman++;
+}
+
+void tambahHalamanJalan(const char* baris1, const char* teks) {
+  if (jumlahHalaman >= MAKS_HALAMAN) return;
+  tambahHalaman(baris1, "");
+  teksJalan[jumlahHalaman - 1] = teks;
 }
 
 void tulisHalaman() {
   if (jumlahHalaman == 0 || tombolDitahan) return;
   if (halamanSekarang >= jumlahHalaman) halamanSekarang = 0;
-  tulisLCD(isiHalaman[halamanSekarang][0], isiHalaman[halamanSekarang][1]);
+  // Halaman ditulis ulang tiap pembacaan sensor (2 detik): teks berjalan hanya diulang
+  // dari awal saat halamannya baru dibuka, bukan setiap ditulis ulang.
+  static int halamanTerakhir = -1;
+  if (halamanSekarang != halamanTerakhir) { posisiJalan = 0; waktuJalan = millis(); }
+  halamanTerakhir = halamanSekarang;
+  if (teksJalan[halamanSekarang] != nullptr) {
+    tulisLCD(isiHalaman[halamanSekarang][0], "");
+    tulisBarisJalan(teksJalan[halamanSekarang]);
+  } else {
+    tulisLCD(isiHalaman[halamanSekarang][0], isiHalaman[halamanSekarang][1]);
+  }
 }
 
 void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
@@ -898,16 +947,21 @@ void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
   else snprintf(b2, sizeof(b2), "Luar  %3.0f%% %4.1fC", rhLuar, suhuLuar);
   tambahHalaman(b1, b2);
 
-  // 4) Saran singkat, sama dengan saran di pesan bot
+  // 4) Arti tiap status, baris 2 berupa teks berjalan (permintaan Zacky 28 Des)
+  tambahHalamanJalan("AMAN jika:", JALAN_AMAN);
+  tambahHalamanJalan("WASPADA jika:", JALAN_WASPADA);
+  tambahHalamanJalan("BAHAYA jika:", JALAN_BAHAYA);
+
+  // 5) Saran singkat, sama dengan saran di pesan bot
   if (st > 0) tambahHalaman(DAFTAR_SARAN[nomorSaran].lcd1, DAFTAR_SARAN[nomorSaran].lcd2);
 
-  // 5) Prediksi, paling lama 30 menit (dibatasi 2 digit supaya muat)
+  // 6) Prediksi, paling lama 30 menit (dibatasi 2 digit supaya muat)
   if (prediksi > 0) {
     snprintf(b2, sizeof(b2), "dalam ~%d menit", prediksi > 99 ? 99 : prediksi);
     tambahHalaman("Awas! BAHAYA", b2);
   }
 
-  // 6) Sensor luar gagal: ditulis supaya tidak gagal diam-diam
+  // 7) Sensor luar gagal: ditulis supaya tidak gagal diam-diam
   if (luarGagal) tambahHalaman("Sensor luar", "tidak terbaca");
 
   // Status berubah: langsung kembali ke halaman status
@@ -920,10 +974,57 @@ void susunHalaman(int st, float rh, float suhu, int masalahRH, int masalahSuhu,
 }
 
 void aturLayar() {
-  if (jumlahHalaman == 0 || millis() - waktuGantiHalaman < GANTI_HALAMAN) return;
+  unsigned long lama = GANTI_HALAMAN;
+  if (halamanSekarang < jumlahHalaman && teksJalan[halamanSekarang] != nullptr) {
+    // tunggu teks berjalan selesai satu putaran
+    unsigned long putaran = strlen(teksJalan[halamanSekarang]) * LANGKAH_JALAN;
+    if (putaran > lama) lama = putaran;
+  }
+  if (jumlahHalaman == 0 || millis() - waktuGantiHalaman < lama) return;
   waktuGantiHalaman = millis();
   halamanSekarang = (halamanSekarang + 1) % jumlahHalaman;
   tulisHalaman();
+}
+
+// Layar loading saat menyala: judul tahap di baris 1, bar persen di baris 2,
+// misalnya "[#####     ] 50%". Karakter 0xFF = kotak penuh di LCD HD44780.
+void tulisLoading(const char* judul, int persen) {
+  if (persen > 100) persen = 100;
+  char b2[17];
+  int isi = persen / 10;
+  b2[0] = '[';
+  for (int i = 0; i < 10; i++) b2[1 + i] = (i < isi) ? (char)0xFF : ' ';
+  b2[11] = ']';
+  snprintf(b2 + 12, 5, "%3d%%", persen);
+  tulisLCD(judul, b2);
+}
+
+// DHT22 mengirim hasil pengukuran sebelumnya, jadi bacaan pertama setelah menyala
+// bisa basi. Bacaan pertama dibuang, lalu ditunggu lebih dari 2 detik (batas DHT22)
+// sebelum bacaan yang dipakai. Selama itu LCD menampilkan loading 70 sampai 100%.
+void bacaAwal() {
+  dhtDalam.getTempAndHumidity();
+  dhtLuar.getTempAndHumidity();
+  for (int p = 70; p <= 100; p += 5) {
+    tulisLoading("Membaca sensor", p);
+    delay(400);
+  }
+}
+
+// Setelah menyala, angka pertama di LCD naik dari 0 sampai nilai sebenarnya dalam
+// sekitar 2 detik (permintaan Zacky 28 Des), supaya tidak langsung muncul misalnya 27 C.
+// Hanya tampilan: fuzzy, LED, bot, dan web tetap memakai nilai sebenarnya.
+void animasiAngka(float rh, float suhu) {
+  const int LANGKAH = 25;
+  char b1[17], b2[17];
+  for (int i = 0; i <= LANGKAH; i++) {
+    float f = (float)i / LANGKAH;
+    snprintf(b1, sizeof(b1), "Kelembapan:%4.0f%%", rh * f);
+    snprintf(b2, sizeof(b2), "Suhu:%7.1f C", suhu * f);
+    tulisLCD(b1, b2);
+    delay(80);
+  }
+  delay(700);   // angka akhir ditahan sebentar sebelum halaman status
 }
 
 // Layar dipakai pesan khusus (sensor gagal): rotasi halaman berhenti
@@ -964,6 +1065,7 @@ void aturTombol() {
     unsigned long lama = millis() - waktuTekan;
     if (lama >= TAHAN_RESTART) {
       tulisLCD("Restart...", "");
+      setLED(-1);
       Serial.println("Tombol ditahan 5 detik, ESP32 restart");
       delay(300);
       ESP.restart();
@@ -1005,6 +1107,7 @@ void setup() {
   pinMode(PIN_LED_MERAH, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
   pinMode(PIN_TOMBOL, INPUT_PULLUP);
+  setLED(-1);   // semua LED mati selama menyala dan loading, baru menyala setelah angka tampil
 
   dhtDalam.setup(PIN_DHT_DALAM, DHTesp::DHT22);
   dhtLuar.setup(PIN_DHT_LUAR, DHTesp::DHT22);
@@ -1012,19 +1115,24 @@ void setup() {
   lcd = new LiquidCrystal_I2C(cariAlamatLCD(), 16, 2);
   lcd->init();
   lcd->backlight();
-  tulisLCD("Menghubungkan", "WiFi...");
+  tulisLoading("Memulai alat", 0);
 
   aktifkanWatchdog();
 
+  // Loading 5 sampai 50% selama menunggu WiFi (paling lama 15 detik)
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long mulai = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - mulai < 15000) delay(250);
+  while (WiFi.status() != WL_CONNECTED && millis() - mulai < 15000) {
+    tulisLoading("Sambung WiFi", 5 + (millis() - mulai) * 45 / 15000);
+    delay(250);
+  }
   Serial.println(WiFi.status() == WL_CONNECTED ? "WiFi terhubung" : "WiFi gagal, lanjut tanpa bot (dicoba lagi nanti)");
-  lcd->clear();
+  tulisLoading("Kirim pesan bot", 55);
 
   String info = String("[MENYALA] ") + NAMA_RUANG + "\n\nSistem mulai memantau.\nPenyebab menyala: " +
                 alasanMenyala() + ".\n\nKetik /bantuan untuk melihat perintah, misalnya /suhu atau /status.";
   kirimPenting(info);
+  tulisLoading("Kirim pesan bot", 70);
 
   // Tugas perintah bot di core 0 (WiFi juga di core 0, loop() di core 1).
   // Stack 16 KB karena koneksi TLS ke Telegram butuh memori cukup besar.
@@ -1037,12 +1145,16 @@ void loop() {
   aturBuzzer(kodeGangguan());
   aturTombol();
   aturLayar();
+  aturTeksJalan();
 
   if (millis() - waktuBaca < INTERVAL_BACA) return;
   waktuBaca = millis();
 
   jagaWiFi();
   cobaKirimUlang();
+
+  static bool bacaanPertama = true;
+  if (bacaanPertama) { bacaanPertama = false; bacaAwal(); }
 
   TempAndHumidity dalam = dhtDalam.getTempAndHumidity();
   TempAndHumidity luar = dhtLuar.getTempAndHumidity();
@@ -1106,6 +1218,9 @@ void loop() {
   if (hasilPrediksi < 0) waktuPrediksiMulai = 0;
   else if (waktuPrediksiMulai == 0) waktuPrediksiMulai = millis();
   int prediksi = (hasilPrediksi > 0 && millis() - waktuPrediksiMulai >= PREDIKSI_STABIL) ? hasilPrediksi : -1;
+
+  static bool angkaPertama = true;
+  if (angkaPertama) { angkaPertama = false; animasiAngka(rh, suhu); }
 
   setLED(st);
   Serial.printf("RH %.1f%% T %.1fC | Luar %.1f%% %.1fC | fuzzy %.1f %s | laju RH %.2f/mnt suhu %.2f/mnt | prediksi %d mnt\r\n",

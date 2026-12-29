@@ -153,18 +153,21 @@ Saran untuk masalah suhu selalu lewat AC dengan pintu tertutup. Perbandingan den
 
 ## Tampilan LCD
 
-LCD memakai bahasa sehari-hari dan berganti halaman tiap 3 detik:
+LCD memakai bahasa sehari-hari dan berganti halaman tiap 10 detik:
 
 | Halaman | Contoh | Kapan muncul |
 |---|---|---|
 | Status | `Udara: WASPADA` / `Terlalu kering` | Selalu. Penyebab: terlalu lembap, terlalu kering, terlalu panas, terlalu dingin, atau gabungannya (misalnya `Panas & lembap`) |
 | Angka | `Kelembapan:  30%` / `Suhu:   25.0 C` | Selalu |
 | Dalam dan luar | `Dalam  46% 24.5C` / `Luar   57% 27.4C` | Selalu. Kalau sensor luar gagal, baris kedua `Luar    --` |
+| Arti status | `AMAN jika:` / teks berjalan `suhu 23-26 C dan kelembapan 40-60%`, lalu `WASPADA jika:` / `di luar batas aman, tapi belum bahaya`, lalu `BAHAYA jika:` / `kelembapan >73%, atau suhu >27 C saat udara kering/lembap` | Selalu, tiga halaman. AMAN memakai batas Permenkes 48/2016; batas BAHAYA dihitung dari aturan fuzzy. Tiap halaman tampil sampai teksnya berjalan satu putaran (11 sampai 18 detik) |
 | Saran | `Buka pintu dan` / `naikkan suhu AC` | Saat Waspada atau Bahaya. Isinya sama dengan saran di pesan bot |
 | Prediksi | `Awas! BAHAYA` / `dalam ~12 menit` | Saat tren memprediksi Bahaya |
 | Sensor luar | `Sensor luar` / `tidak terbaca` | Saat sensor luar gagal dibaca |
 
 Saat status berubah, LCD langsung kembali ke halaman status. Lampu latar LCD tetap menyala.
+
+Setelah alat menyala atau restart, LCD menampilkan loading dengan bar persen: `Memulai alat`, `Sambung WiFi` (sampai 50%), `Kirim pesan bot` (sampai 70%), lalu `Membaca sensor` (sampai 100%). Bacaan DHT22 pertama dibuang, karena DHT22 mengirim hasil pengukuran sebelumnya sehingga bacaan pertama setelah menyala bisa basi. Setelah itu angka di LCD naik dari 0 sampai nilai sebenarnya dalam sekitar 2 detik, baru halaman status tampil. Selama loading dan saat restart lewat tombol, semua LED mati; LED baru menyala setelah angka tampil.
 
 Tombol (GPIO32 ke GND):
 - Tekan sebentar: langsung pindah ke halaman berikutnya.
