@@ -177,7 +177,7 @@ Tombol (GPIO32 ke GND):
 ## Pesan yang dikirim bot
 
 - Sistem menyala, beserta penyebabnya (listrik baru dinyalakan, watchdog, tegangan turun, dan lain-lain).
-- Status berubah (Waspada, Bahaya, atau Pulih ke Aman).
+- Status berubah (Waspada, Bahaya, atau Pulih ke Aman). Bahaya langsung dikirim. Waspada dan Pulih baru dikirim kalau statusnya bertahan 2 menit, supaya kelembapan yang meloncat sebentar di sekitar batas (misalnya saat pintu dibuka) tidak mengirim Waspada dan Pulih bergantian. LED dan LCD tetap langsung berubah.
 - Pengingat tiap 10 menit selama masih Bahaya.
 - Peringatan dini kalau tren memprediksi Bahaya dalam 30 menit ke depan (paling sering tiap 10 menit). Laju perubahan kelembapan dan suhu dihitung dengan regresi linear dari data 1 menit terakhir, lalu fuzzy dihitung untuk menit ke-1 sampai ke-30 dengan nilai perkiraan itu. Menit pertama yang hasilnya Bahaya dilaporkan. Prediksi baru dipakai setelah bertahan 1 menit, karena di awal tren data 1 menit terakhir masih bercampur data sebelum tren dan perkiraannya terlalu lama.
 - Sensor gagal: DHT22 dalam tidak terbaca selama 1 menit, lalu pesan pulih saat sensor terbaca lagi.
@@ -195,7 +195,7 @@ Bot juga menjawab perintah. Daftarnya muncul di tombol menu "/" Telegram (dipasa
 | `/kelembapan` | Kelembapan dalam dan luar, status di bawahnya |
 | `/saran` | Status, penyebab, dan saran |
 | `/prediksi` | Perkiraan menit menuju Bahaya dan arah tren 1 menit terakhir |
-| `/alat` | Lama menyala, sinyal WiFi, sensor dalam dan luar terbaca atau tidak, pesan tertunda |
+| `/alat` | Lama menyala, sinyal WiFi, sensor dalam dan luar terbaca atau tidak, pesan tertunda, jumlah restart, gagal kirim, kirim web paling lama |
 | `/bantuan` | Daftar perintah |
 
 Hanya chat dengan `CHAT_ID` yang dijawab, chat dari orang lain diabaikan. Perintah yang dikirim saat alat mati tidak dijawab setelah alat menyala, supaya tidak ada jawaban basi. Perintah ditangani tugas terpisah di core 0 dengan long polling (menunggu pesan baru sampai 25 detik), jadi pembacaan sensor dan LCD tidak ikut tertahan.
@@ -247,6 +247,7 @@ Yang seharusnya terlihat setelah alat menyala:
 Pengaman di alat asli:
 - Tombol restart: tahan tombol 5 detik kalau alat perlu dinyalakan ulang tanpa mencabut adaptor.
 - Watchdog: kalau program macet lebih dari 1 menit, ESP32 restart sendiri dan bot mengirim pesan MENYALA dengan penyebab "watchdog".
+- Jejak restart: bagian program yang sedang jalan (program utama, perintah bot, kirim web) dicatat di memori RTC yang tidak terhapus saat restart. Setelah restart karena watchdog atau error, pesan MENYALA menyebut tugas yang tidak merespons (dicatat watchdog sesaat sebelum restart), tahap terakhir tiap bagian beserta lamanya, dan jumlah restart sejak listrik menyala. Jumlah restart, gagal kirim web dan bot, dan kirim web paling lama juga tampil di `/alat` dan ikut dikirim ke web (tidak tampil di halaman, bisa dilihat di `/api/terkini`).
 - WiFi yang putus lebih dari 30 detik disambung ulang.
 - Sertifikat HTTPS server (Telegram dan web) diperiksa dengan daftar CA bawaan ESP32, jadi alat menolak server palsu dan token bot serta kunci web tidak terkirim ke penyadap.
 - Batas waktu kirim pesan dipasang (sambungan 5 detik, jabat tangan TLS 10 detik, jawaban 5 detik). Batas bawaan jabat tangan TLS di ESP32 adalah 120 detik, sehingga program bisa berhenti 2 menit saat internet putus-putus.

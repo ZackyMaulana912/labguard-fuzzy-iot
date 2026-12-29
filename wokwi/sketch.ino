@@ -49,6 +49,7 @@ const int PIN_TOMBOL    = 32;   // tombol ke GND: tekan = halaman berikutnya, ta
 
 const unsigned long INTERVAL_BACA   = 2000;     // ms, batas minimum DHT22
 const unsigned long ULANG_BAHAYA    = 600000;   // kirim ulang saat masih BAHAYA tiap 10 menit
+const unsigned long TUNDA_PESAN     = 120000;   // pesan WASPADA dan PULIH dikirim jika status bertahan 2 menit
 const unsigned long JEDA_PREDIKSI   = 600000;   // pesan prediksi paling sering tiap 10 menit
 const unsigned long UMUR_DATA_LUAR  = 60000;    // data luar terakhir masih dipakai selama 1 menit
 const unsigned long BATAS_WIFI_PUTUS = 30000;   // sambung ulang WiFi jika putus lebih dari 30 detik
@@ -87,6 +88,60 @@ struct Keadaan {
 };
 Keadaan keadaan;
 portMUX_TYPE kunciKeadaan = portMUX_INITIALIZER_UNLOCKED;
+
+// ---------- Jejak restart ----------
+// Bagian program yang sedang jalan dicatat di memori RTC. Memori ini tidak terhapus saat
+// ESP32 restart karena watchdog atau error (hanya saat listrik baru menyala), jadi setelah
+// restart pesan MENYALA bisa menyebut bagian yang macet tanpa membuka Serial.
+enum BagianJejak : uint8_t { JEJAK_LOOP, JEJAK_PERINTAH, JEJAK_WEB, JUMLAH_BAGIAN };
+enum TahapJejak : uint8_t {
+  TAHAP_KOSONG, TAHAP_MENYALA, TAHAP_LAYAR, TAHAP_WIFI, TAHAP_SENSOR, TAHAP_HITUNG,
+  TAHAP_MENUNGGU, TAHAP_OLAH, TAHAP_SAMBUNG, TAHAP_JAWABAN, TAHAP_TUTUP, JUMLAH_TAHAP
+};
+const char* NAMA_TAHAP[JUMLAH_TAHAP] = {
+  "belum jalan", "menyala (setup)", "layar dan tombol", "jaga WiFi", "baca sensor",
+  "hitung dan susun layar", "menunggu jadwal", "olah data", "sambung dan kirim ke server",
+  "baca jawaban server", "tutup koneksi"
+};
+const char* NAMA_BAGIAN[JUMLAH_BAGIAN] = {"Program utama", "Perintah bot", "Kirim web"};
+// Penanda isi memori RTC sah (bukan sisa acak). Ganti angkanya jika isi JejakRTC diubah.
+const uint32_t TANDA_JEJAK = 0x4C47344A;
+struct JejakRTC {
+  uint32_t tanda;
+  uint32_t jumlahRestart;               // restart sejak listrik menyala (watchdog, error, tombol)
+  uint32_t restartWatchdog;
+  uint8_t tahap[JUMLAH_BAGIAN];
+  uint32_t waktuTahap[JUMLAH_BAGIAN];   // millis() saat tahap terakhir dicatat
+  uint32_t waktuWatchdog;               // millis() saat watchdog tugas terpicu, 0 = tidak
+  char macet[64];                       // tugas yang tidak mereset watchdog
+};
+RTC_NOINIT_ATTR JejakRTC jejakRTC;
+JejakRTC jejakLalu;          // salinan jejak sebelum restart, untuk pesan MENYALA
+bool jejakLaluAda = false;
+
+// Hitungan sejak menyala, dikirim ke web dan /alat supaya gangguan jaringan terlihat dari jauh
+volatile uint32_t gagalWeb = 0, gagalBot = 0, kirimWebTerlama = 0;   // terlama dalam ms
+volatile int kodeGagalWeb = 0, kodeGagalBot = 0;
+
+void catatTahap(uint8_t bagian, uint8_t tahap) {
+  jejakRTC.tahap[bagian] = tahap;
+  jejakRTC.waktuTahap[bagian] = millis();
+}
+
+// Dipanggil watchdog tugas sesaat sebelum restart, di dalam interupsi. Nama tugas yang
+// tidak mereset watchdog (misalnya loopTask) disalin ke memori RTC. Hanya menyalin huruf,
+// tanpa Serial atau String, karena berjalan di dalam interupsi.
+static int panjangMacet = 0;
+static void IRAM_ATTR simpanTeksMacet(void*, const char* teks) {
+  while (*teks && panjangMacet < (int)sizeof(jejakRTC.macet) - 1) jejakRTC.macet[panjangMacet++] = *teks++;
+  jejakRTC.macet[panjangMacet] = 0;
+}
+extern "C" void IRAM_ATTR esp_task_wdt_isr_user_handler(void) {
+  jejakRTC.waktuWatchdog = millis();
+  panjangMacet = 0;
+  jejakRTC.macet[0] = 0;
+  esp_task_wdt_print_triggered_tasks(simpanTeksMacet, nullptr, nullptr);
+}
 
 // FUZZY-BEGIN
 // ---------- Fungsi keanggotaan ----------
@@ -302,7 +357,10 @@ bool tokenKosong() { return String(BOT_TOKEN) == "ISI_TOKEN_BOT"; }
 
 // Satu permintaan ke API Telegram, misalnya "sendMessage?..." atau "getUpdates?...".
 // batasMs = lama menunggu jawaban. Isi jawaban hanya diambil jika kode 200.
-int mintaTelegram(const String& metode, String* jawaban, uint16_t batasMs) {
+// bagian = siapa yang memanggil (JEJAK_LOOP atau JEJAK_PERINTAH), untuk jejak restart.
+int mintaTelegram(const String& metode, String* jawaban, uint16_t batasMs, uint8_t bagian) {
+  uint8_t tahapSebelum = jejakRTC.tahap[bagian];
+  catatTahap(bagian, TAHAP_SAMBUNG);
   WiFiClientSecure klien;
   // Sertifikat server diperiksa dengan daftar CA bawaan (Mozilla), supaya alat menolak
   // server palsu dan token atau kunci tidak terkirim ke penyadap di WiFi.
@@ -313,8 +371,17 @@ int mintaTelegram(const String& metode, String* jawaban, uint16_t batasMs) {
   http.setTimeout(batasMs);
   http.begin(klien, String("https://api.telegram.org/bot") + BOT_TOKEN + "/" + metode);
   int kode = http.GET();
-  if (kode == 200 && jawaban) *jawaban = http.getString();
+  if (kode == 200 && jawaban) {
+    catatTahap(bagian, TAHAP_JAWABAN);
+    *jawaban = http.getString();
+  }
+  catatTahap(bagian, TAHAP_TUTUP);
   http.end();
+  if (kode != 200) {
+    __atomic_add_fetch(&gagalBot, 1, __ATOMIC_RELAXED);   // dipanggil dari dua core
+    kodeGagalBot = kode;
+  }
+  catatTahap(bagian, tahapSebelum);
   return kode;
 }
 
@@ -353,7 +420,7 @@ HasilKirim kirimTelegram(const String& pesan) {
   // berbunyi terus tanpa putus, dan watchdog direset supaya ESP32 tidak restart.
   matikanBuzzer();
   esp_task_wdt_reset();
-  return hasilDariKode(mintaTelegram(metodeKirim(pesan), nullptr, 5000));
+  return hasilDariKode(mintaTelegram(metodeKirim(pesan), nullptr, 5000, JEJAK_LOOP));
 }
 
 // Pesan penting (status berubah, pengingat BAHAYA, sensor gagal, sistem menyala) yang
@@ -518,13 +585,15 @@ String arahTren(float laju, const char* satuan) {
   return String(laju > 0 ? "naik " : "turun ") + String(fabsf(laju), 1) + satuan + " per menit";
 }
 
-String lamaMenyala() {
-  unsigned long menit = millis() / 60000;
+// Lama waktu dalam bahasa sehari-hari, misalnya "3 jam 12 menit"
+String teksLama(unsigned long ms) {
+  unsigned long menit = ms / 60000;
   if (menit < 60) return String(menit) + " menit";
   unsigned long jam = menit / 60;
   if (jam < 24) return String(jam) + " jam " + String(menit % 60) + " menit";
   return String(jam / 24) + " hari " + String(jam % 24) + " jam";
 }
+String lamaMenyala() { return teksLama(millis()); }
 
 String jawabPerintah(String perintah) {
   perintah.trim();
@@ -553,7 +622,11 @@ String jawabPerintah(String perintah) {
     }
     p += String("Sensor dalam: ") + (!k.ada ? "belum terbaca" : k.dalamGagal ? "GAGAL dibaca" : "terbaca") + "\n";
     p += String("Sensor luar: ") + (isnan(k.rhLuar) ? "tidak terbaca" : "terbaca") + "\n";
-    p += String("Pesan tertunda: ") + (k.adaTertunda ? "ada, sedang dicoba ulang" : "tidak ada");
+    p += String("Pesan tertunda: ") + (k.adaTertunda ? "ada, sedang dicoba ulang" : "tidak ada") + "\n";
+    p += "Restart sejak listrik menyala: " + String(jejakRTC.jumlahRestart) + " kali (watchdog " +
+         String(jejakRTC.restartWatchdog) + ")\n";
+    p += "Gagal kirim sejak menyala: web " + String(gagalWeb) + ", bot " + String(gagalBot) + "\n";
+    p += "Kirim web paling lama: " + String(kirimWebTerlama / 1000.0f, 1) + " detik";
     return p;
   }
 
@@ -627,20 +700,28 @@ void tugasPerintah(void*) {
   long long offset = 0;
   // Tunggu pesan MENYALA dan status pertama dari loop() terkirim dulu, supaya saat
   // menyala tidak ada dua koneksi ke Telegram sekaligus.
+  catatTahap(JEJAK_PERINTAH, TAHAP_MENUNGGU);
   vTaskDelay(pdMS_TO_TICKS(15000));
   for (;;) {
-    if (tokenKosong() || WiFi.status() != WL_CONNECTED) { vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
+    catatTahap(JEJAK_PERINTAH, TAHAP_OLAH);
+    if (tokenKosong() || WiFi.status() != WL_CONNECTED) {
+      catatTahap(JEJAK_PERINTAH, TAHAP_MENUNGGU);
+      vTaskDelay(pdMS_TO_TICKS(5000));
+      continue;
+    }
     String jawaban;
     // Menu "/" di Telegram. Kalau gagal dicoba lagi tiap 1 menit, perintah tetap bisa diketik.
     if (!menuTerpasang && (cobaMenu == 0 || millis() - cobaMenu >= 60000)) {
       cobaMenu = millis();
-      int kodeMenu = mintaTelegram("setMyCommands?commands=" + urlEncode(MENU_PERINTAH), nullptr, 5000);
+      int kodeMenu = mintaTelegram("setMyCommands?commands=" + urlEncode(MENU_PERINTAH), nullptr, 5000,
+                                   JEJAK_PERINTAH);
       Serial.printf("[PERINTAH] Pasang menu /: kode HTTP %d\r\n", kodeMenu);
       menuTerpasang = kodeMenu == 200;
     }
     if (!siap) {
       // Lewati pesan lama yang dikirim saat alat mati, supaya alat tidak menjawab perintah basi.
-      if (mintaTelegram("getUpdates?offset=-1&limit=1&timeout=0", &jawaban, 5000) != 200) {
+      if (mintaTelegram("getUpdates?offset=-1&limit=1&timeout=0", &jawaban, 5000, JEJAK_PERINTAH) != 200) {
+        catatTahap(JEJAK_PERINTAH, TAHAP_MENUNGGU);
         vTaskDelay(pdMS_TO_TICKS(10000));
         continue;
       }
@@ -653,9 +734,10 @@ void tugasPerintah(void*) {
     char teksOffset[24];
     snprintf(teksOffset, sizeof(teksOffset), "%lld", offset);   // update_id bisa melebihi batas long
     int kode = mintaTelegram(String("getUpdates?timeout=25&limit=1&offset=") + teksOffset +
-                             "&allowed_updates=%5B%22message%22%5D", &jawaban, 30000);
+                             "&allowed_updates=%5B%22message%22%5D", &jawaban, 30000, JEJAK_PERINTAH);
     if (kode != 200) {
       Serial.printf("[PERINTAH] Gagal mengambil pesan baru: kode HTTP %d, dicoba lagi 5 detik\r\n", kode);
+      catatTahap(JEJAK_PERINTAH, TAHAP_MENUNGGU);
       vTaskDelay(pdMS_TO_TICKS(5000));
       continue;
     }
@@ -672,7 +754,7 @@ void tugasPerintah(void*) {
     Serial.println("[PERINTAH] Diterima: " + teks);
     String balasan = jawabPerintah(teks);
     tampilkanPesan(balasan);
-    hasilDariKode(mintaTelegram(metodeKirim(balasan), nullptr, 5000));
+    hasilDariKode(mintaTelegram(metodeKirim(balasan), nullptr, 5000, JEJAK_PERINTAH));
   }
 }
 
@@ -714,10 +796,19 @@ String buatJsonWeb(const Keadaan& k) {
   j += String(",\"dalamGagal\":") + (k.dalamGagal ? "true" : "false");
   j += ",\"nyala\":" + String(millis() / 1000);
   j += ",\"rssi\":" + String(WiFi.RSSI());
+  // Untuk melacak gangguan dari jauh: restart sejak listrik menyala dan gagal kirim sejak menyala
+  j += ",\"restart\":" + String(jejakRTC.jumlahRestart);
+  j += ",\"restartWatchdog\":" + String(jejakRTC.restartWatchdog);
+  j += ",\"gagalWeb\":" + String(gagalWeb);
+  j += ",\"kodeGagalWeb\":" + String(kodeGagalWeb);
+  j += ",\"gagalBot\":" + String(gagalBot);
+  j += ",\"kodeGagalBot\":" + String(kodeGagalBot);
+  j += ",\"kirimWebTerlama\":" + String(kirimWebTerlama / 1000.0f, 1);
   return j + "}";
 }
 
 int kirimWeb(const String& isi) {
+  catatTahap(JEJAK_WEB, TAHAP_SAMBUNG);
   WiFiClientSecure klien;
   // Sertifikat server diperiksa dengan daftar CA bawaan (Mozilla), supaya alat menolak
   // server palsu dan token atau kunci tidak terkirim ke penyadap di WiFi.
@@ -730,21 +821,30 @@ int kirimWeb(const String& isi) {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("Authorization", String("Bearer ") + WEB_KUNCI);
   int kode = http.POST(isi);
+  catatTahap(JEJAK_WEB, TAHAP_TUTUP);
   http.end();
   return kode;
 }
 
 void tugasWeb(void*) {
+  catatTahap(JEJAK_WEB, TAHAP_MENUNGGU);
   vTaskDelay(pdMS_TO_TICKS(20000));   // tunggu pembacaan pertama dan pesan MENYALA
   for (;;) {
+    catatTahap(JEJAK_WEB, TAHAP_OLAH);
     unsigned long mulai = millis();
     Keadaan k = salinKeadaan();
     if (WiFi.status() == WL_CONNECTED && k.ada) {
+      unsigned long mulaiKirim = millis();
       int kode = kirimWeb(buatJsonWeb(k));
+      catatTahap(JEJAK_WEB, TAHAP_OLAH);
+      unsigned long lamaKirim = millis() - mulaiKirim;
+      if (lamaKirim > kirimWebTerlama) kirimWebTerlama = lamaKirim;
+      if (kode != 200) { gagalWeb++; kodeGagalWeb = kode; }
       // 401 = WEB_KUNCI tidak sama dengan KUNCI_ALAT di Vercel
       Serial.printf("[WEB] Kirim data: kode HTTP %d, sisa memori %u byte\r\n", kode, ESP.getFreeHeap());
     }
     unsigned long lama = millis() - mulai;
+    catatTahap(JEJAK_WEB, TAHAP_MENUNGGU);
     vTaskDelay(pdMS_TO_TICKS(lama < INTERVAL_WEB - 5000 ? INTERVAL_WEB - lama : 5000));
   }
 }
@@ -803,12 +903,68 @@ const char* alasanMenyala() {
     case ESP_RST_EXT:      return "tombol reset ditekan";
     case ESP_RST_SW:       return "restart lewat tombol";
     case ESP_RST_PANIC:    return "program mengalami error";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
+    case ESP_RST_TASK_WDT: return "watchdog, program sempat macet 1 menit";
+    case ESP_RST_INT_WDT:  return "watchdog interupsi, program macet sesaat dengan interupsi mati";
     case ESP_RST_WDT:      return "watchdog, program sempat macet";
     case ESP_RST_BROWNOUT: return "tegangan listrik turun, periksa adaptor";
     default:               return "tidak diketahui";
   }
+}
+
+bool restartKarenaMacet(esp_reset_reason_t alasan) {
+  return alasan == ESP_RST_PANIC || alasan == ESP_RST_INT_WDT ||
+         alasan == ESP_RST_TASK_WDT || alasan == ESP_RST_WDT;
+}
+
+// Dipanggil paling awal di setup(). Jejak sebelum restart disalin untuk pesan MENYALA,
+// lalu dikosongkan untuk dipakai lagi. Saat listrik baru menyala isi memori RTC acak,
+// jadi diisi ulang dari nol.
+void siapkanJejak() {
+  esp_reset_reason_t alasan = esp_reset_reason();
+  if (jejakRTC.tanda == TANDA_JEJAK && alasan != ESP_RST_POWERON) {
+    jejakLalu = jejakRTC;
+    jejakLaluAda = true;
+    jejakRTC.jumlahRestart++;
+    if (alasan == ESP_RST_TASK_WDT || alasan == ESP_RST_INT_WDT || alasan == ESP_RST_WDT)
+      jejakRTC.restartWatchdog++;
+  } else {
+    memset(&jejakRTC, 0, sizeof(jejakRTC));
+    jejakRTC.tanda = TANDA_JEJAK;
+  }
+  for (int b = 0; b < JUMLAH_BAGIAN; b++) { jejakRTC.tahap[b] = TAHAP_KOSONG; jejakRTC.waktuTahap[b] = 0; }
+  jejakRTC.waktuWatchdog = 0;
+  jejakRTC.macet[0] = 0;
+  catatTahap(JEJAK_LOOP, TAHAP_MENYALA);
+}
+
+// Bagian pesan MENYALA setelah restart karena watchdog atau error: tugas yang tidak
+// merespons (dari watchdog) dan tahap terakhir tiap bagian beserta lamanya. Tahap yang
+// bukan "menunggu" dan sudah sekitar 60 detik = bagian yang macet.
+String teksJejak() {
+  if (!jejakLaluAda || !restartKarenaMacet(esp_reset_reason())) return "";
+  // Saat restart = saat watchdog terpicu, atau catatan tahap paling akhir
+  uint32_t saat = jejakLalu.waktuWatchdog;
+  for (int b = 0; b < JUMLAH_BAGIAN; b++) if (jejakLalu.waktuTahap[b] > saat) saat = jejakLalu.waktuTahap[b];
+  String t = "\n\nSebelum restart (menyala " + teksLama(saat) + "):";
+  jejakLalu.macet[sizeof(jejakLalu.macet) - 1] = 0;
+  String macet = jejakLalu.macet;
+  if (macet.length()) {
+    String nama = "";
+    if (macet.indexOf("loopTask") >= 0) nama += "program utama (loopTask)";
+    if (macet.indexOf("IDLE0") >= 0)
+      nama += String(nama.length() ? ", " : "") + "core 0 tidak sempat istirahat (IDLE0)";
+    if (nama.length() == 0) { macet.trim(); nama = macet; }
+    t += "\nTidak merespons: " + nama;
+  }
+  for (int b = 0; b < JUMLAH_BAGIAN; b++) {
+    uint8_t tahap = jejakLalu.tahap[b];
+    t += String("\n") + NAMA_BAGIAN[b] + ": " + (tahap < JUMLAH_TAHAP ? NAMA_TAHAP[tahap] : "tidak diketahui");
+    if (tahap != TAHAP_KOSONG && tahap < JUMLAH_TAHAP && saat >= jejakLalu.waktuTahap[b])
+      t += ", " + String((saat - jejakLalu.waktuTahap[b]) / 1000) + " detik";
+  }
+  t += "\nRestart sejak listrik menyala: " + String(jejakRTC.jumlahRestart) + " kali (watchdog " +
+       String(jejakRTC.restartWatchdog) + ")";
+  return t;
 }
 
 // Watchdog: ESP32 restart sendiri jika loop() macet lebih dari WAKTU_WATCHDOG
@@ -1086,6 +1242,23 @@ bool sensorGagalDilaporkan = false;
 float rhLuarTerakhir = NAN, suhuLuarTerakhir = NAN;
 unsigned long waktuLuarTerakhir = 0;
 unsigned long waktuPrediksiMulai = 0;  // sejak kapan prediksi BAHAYA muncul terus-menerus
+int statusDilaporkan = -1;             // status terakhir yang sudah dikirim ke bot
+unsigned long waktuStatusMulai = 0;    // sejak kapan status sekarang bertahan
+
+// Judul pesan status yang perlu dikirim ke bot sekarang, atau nullptr jika belum perlu.
+// BAHAYA langsung dikirim. WASPADA dan PULIH baru dikirim jika status itu bertahan
+// TUNDA_PESAN, supaya kelembapan yang meloncat sebentar di sekitar batas (pintu dibuka,
+// orang masuk) tidak mengirim WASPADA dan PULIH bergantian. LED dan LCD tetap langsung
+// mengikuti status. Bacaan pertama setelah menyala langsung dikirim, kecuali AMAN
+// (cukup lewat pesan MENYALA).
+const char* judulPesanStatus(int st, unsigned long lamaBertahan) {
+  if (st == statusDilaporkan) return nullptr;
+  bool pertama = statusDilaporkan < 0;
+  if (!pertama && st != 2 && lamaBertahan < TUNDA_PESAN) return nullptr;
+  statusDilaporkan = st;
+  if (pertama && st == 0) return nullptr;
+  return (st == 2) ? "BAHAYA" : (st == 1) ? "WASPADA" : "PULIH";
+}
 
 // Kode gangguan = jumlah bip. Yang paling penting didahulukan, 0 = tidak ada gangguan.
 int kodeGangguan() {
@@ -1101,6 +1274,7 @@ int kodeGangguan() {
 }
 
 void setup() {
+  siapkanJejak();
   Serial.begin(115200);
   pinMode(PIN_LED_HIJAU, OUTPUT);
   pinMode(PIN_LED_KUNING, OUTPUT);
@@ -1130,7 +1304,8 @@ void setup() {
   tulisLoading("Kirim pesan bot", 55);
 
   String info = String("[MENYALA] ") + NAMA_RUANG + "\n\nSistem mulai memantau.\nPenyebab menyala: " +
-                alasanMenyala() + ".\n\nKetik /bantuan untuk melihat perintah, misalnya /suhu atau /status.";
+                alasanMenyala() + "." + teksJejak() +
+                "\n\nKetik /bantuan untuk melihat perintah, misalnya /suhu atau /status.";
   kirimPenting(info);
   tulisLoading("Kirim pesan bot", 70);
 
@@ -1142,6 +1317,7 @@ void setup() {
 }
 
 void loop() {
+  catatTahap(JEJAK_LOOP, TAHAP_LAYAR);
   aturBuzzer(kodeGangguan());
   aturTombol();
   aturLayar();
@@ -1150,14 +1326,17 @@ void loop() {
   if (millis() - waktuBaca < INTERVAL_BACA) return;
   waktuBaca = millis();
 
+  catatTahap(JEJAK_LOOP, TAHAP_WIFI);
   jagaWiFi();
   cobaKirimUlang();
 
+  catatTahap(JEJAK_LOOP, TAHAP_SENSOR);
   static bool bacaanPertama = true;
   if (bacaanPertama) { bacaanPertama = false; bacaAwal(); }
 
   TempAndHumidity dalam = dhtDalam.getTempAndHumidity();
   TempAndHumidity luar = dhtLuar.getTempAndHumidity();
+  catatTahap(JEJAK_LOOP, TAHAP_HITUNG);
   bool gagalDalam = isnan(dalam.humidity) || isnan(dalam.temperature);
   bool gagalLuar = isnan(luar.humidity) || isnan(luar.temperature);
 
@@ -1249,15 +1428,14 @@ void loop() {
   keadaan = baru;
   portEXIT_CRITICAL(&kunciKeadaan);
 
-  // 1) Status berubah
-  if (st != statusTerakhir) {
-    if (statusTerakhir != -1 || st != 0) {
-      const char* judul = (st == 2) ? "BAHAYA" : (st == 1) ? "WASPADA" : "PULIH";
-      kirimPenting(buatPesan(judul, st, nilai, rh, suhu, rhLuar, suhuLuar,
-                             masalahRH, masalahSuhu, true, ""));
-    }
+  // 1) Status berubah. statusTerakhir langsung ikut (dipakai histeresis), pesan bot
+  //    mengikuti judulPesanStatus(): BAHAYA langsung, WASPADA dan PULIH setelah 2 menit.
+  if (st != statusTerakhir) { statusTerakhir = st; waktuStatusMulai = millis(); }
+  const char* judul = judulPesanStatus(st, millis() - waktuStatusMulai);
+  if (judul) {
+    kirimPenting(buatPesan(judul, st, nilai, rh, suhu, rhLuar, suhuLuar,
+                           masalahRH, masalahSuhu, true, ""));
     if (st == 2) waktuKirimBahaya = millis();
-    statusTerakhir = st;
   }
   // 2) Masih BAHAYA, ingatkan ulang
   else if (st == 2 && millis() - waktuKirimBahaya >= ULANG_BAHAYA) {

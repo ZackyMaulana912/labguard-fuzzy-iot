@@ -18,6 +18,19 @@ export type DataAlat = {
   dalamGagal: boolean;        // sensor dalam gagal, angka di atas adalah data terakhir
   nyala: number;              // lama menyala (detik)
   rssi: number;               // kekuatan WiFi (dBm)
+  // Untuk melacak gangguan alat dari jauh (tidak ditampilkan di halaman). Tidak wajib,
+  // supaya alat versi lama tetap diterima.
+  pemantauan?: PemantauanAlat;
+};
+
+export type PemantauanAlat = {
+  restart: number;            // restart sejak listrik menyala (watchdog, error, tombol)
+  restartWatchdog: number;
+  gagalWeb: number;           // kiriman web gagal sejak menyala
+  kodeGagalWeb: number;       // kode gagal terakhir, 0 = belum pernah
+  gagalBot: number;           // permintaan Telegram gagal sejak menyala
+  kodeGagalBot: number;
+  kirimWebTerlama: number;    // detik
 };
 
 export type DataTersimpan = DataAlat & { waktu: number };   // waktu diterima server (ms)
@@ -31,6 +44,22 @@ const angka = (v: unknown, min: number, max: number) =>
   typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
 const angkaAtauNull = (v: unknown, min: number, max: number) => v === null || angka(v, min, max);
 const teks = (v: unknown) => typeof v === "string" && v.length <= 400;
+const cacah = (v: unknown) => angka(v, 0, 1e9) && Number.isInteger(v);
+const kodeHttp = (v: unknown) => angka(v, -1000, 1000) && Number.isInteger(v);
+
+// Angka pemantauan dari alat versi baru. Hanya disimpan jika semuanya ada dan masuk akal.
+function periksaPemantauan(x: Record<string, unknown>): PemantauanAlat | undefined {
+  const cocok =
+    cacah(x.restart) && cacah(x.restartWatchdog) && cacah(x.gagalWeb) && kodeHttp(x.kodeGagalWeb) &&
+    cacah(x.gagalBot) && kodeHttp(x.kodeGagalBot) && angka(x.kirimWebTerlama, 0, 1e6);
+  if (!cocok) return undefined;
+  return {
+    restart: x.restart as number, restartWatchdog: x.restartWatchdog as number,
+    gagalWeb: x.gagalWeb as number, kodeGagalWeb: x.kodeGagalWeb as number,
+    gagalBot: x.gagalBot as number, kodeGagalBot: x.kodeGagalBot as number,
+    kirimWebTerlama: x.kirimWebTerlama as number,
+  };
+}
 
 // Menolak data yang tidak masuk akal, supaya halaman tidak menampilkan angka aneh.
 export function periksaData(d: unknown): DataAlat | null {
@@ -45,6 +74,7 @@ export function periksaData(d: unknown): DataAlat | null {
     typeof x.trenSiap === "boolean" && angka(x.lajuRH, -100, 100) && angka(x.lajuSuhu, -100, 100) &&
     typeof x.dalamGagal === "boolean" && angka(x.nyala, 0, 1e9) && angka(x.rssi, -150, 0);
   if (!cocok) return null;
+  const pemantauan = periksaPemantauan(x);
   return {
     rh: x.rh as number, suhu: x.suhu as number,
     rhLuar: x.rhLuar as number | null, suhuLuar: x.suhuLuar as number | null,
@@ -52,5 +82,6 @@ export function periksaData(d: unknown): DataAlat | null {
     prediksi: x.prediksi as number, prediksiDipastikan: x.prediksiDipastikan as boolean,
     trenSiap: x.trenSiap as boolean, lajuRH: x.lajuRH as number, lajuSuhu: x.lajuSuhu as number,
     dalamGagal: x.dalamGagal as boolean, nyala: x.nyala as number, rssi: x.rssi as number,
+    ...(pemantauan ? { pemantauan } : {}),
   };
 }
